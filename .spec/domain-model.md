@@ -55,6 +55,12 @@
 9. **同模型族严格单一活跃账号（防封号最高优先级）**：支持 `poolSelectionPolicy`（`expiry_first` 快过期优先 vs `manual_order` 列表顺序，切换策略重置过期指针，显式手动置顶优先）；`sessions.json` 历史绑定绝不压过当前活跃指针；禁止同族内按窄能力拆号；除跨模型族与生图单请求局部轮换外，同族严格锁定单一活跃账号。
 10. **3 级瀑布流与统一混排顺次调度不变量**：`pool_fallback` 与开启 `useG1Credits` 的 `google_pool` 按 `resolveWaterfallRoute()` 调度。其中 `pool_fallback` + `manual_order` 走 `resolveUnifiedManualRoute()`（`domain/accounts/unified-waterfall.ts`），支持 Google OAuth 账号与 Gemini API Key 按 `credentialOrder`（`accId` / `gemini_key:<id>` / `gemini_api_key`）跨类型混排从上往下顺次切换，显式手动置顶时间戳（`manualPinAtByFamily` vs `keyPool.manualPinAt`，不与自动 `markAccountActive`/`markActive` 混淆）按族竞争优先；`expiry_first` 走 L1 `pool_free` →（按 `poolFallbackOrder`）L2 `pool_credits` ↔ L3 `gemini_api_key`。L1 强制抑制 `useG1Credits: false`；L2 豁免 L1 冷却与让路并独立记录 `creditsCooldown`，成功不清除 L1 冷却；L3/API Key 槽位仅服务纯 Gemini 模型，Claude / Orchestrator / Argon / GPT-OSS 绝不静默降级；高顺位槽位或 L1 重置后自动切回；`RoutingChangeBus` 在策略/模式/顺序/密钥池/冷却变更时毫秒级唤醒 `waitForPoolReset()`。 |
 
+### Session Binding 唯一归属（issue #425）
+
+- `baseSessionKey()`（`src/common/session-binding.ts`）剥离末尾的 `:acc_<...>` / `:primary`；同一 base session 的不同账号可以共用 conversation，但不同 base session 绝不能绑定同一 `conversationId`。
+- `SessionStore.set()` 拒绝跨 base session 冲突；`persist()` 在合并后的磁盘视图上再次检查；`get()` / `all()` 隐藏已被更新写入覆盖的旧冲突者；`reloadIfChanged()` 以磁盘为基线重建并叠加本进程未落盘的 dirty 项，因此其他 host 的删除/替换立即可见。
+- `prompt-binding.ts` 的无账号回退必须用 `baseSessionKey(k) === bindingKey` 精确匹配，禁止 `startsWith` 把 `sess:branch:acc_1` 误借给 `sess`。回归锚点：`test/host/sessions.test.ts`、`test/provider/prompt-binding-fallback.test.ts`。
+
 ## 3. 传输与上下文
 
 | 概念 | 定义 | 代码锚点 |
