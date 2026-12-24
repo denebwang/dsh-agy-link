@@ -202,6 +202,23 @@ export class BridgeSteps {
     this.pauseDispatch(token === undefined ? undefined : this.active.get(token))
   }
 
+  /**
+   * Route token for one agent binding. A bare (non-ACP) route keyed only by
+   * account must not lend its token to a different turn of the same agent: a
+   * call queued in the old turn would otherwise resolve the new turn's step
+   * after dequeue. With `pinTurn`, each turn mints a fresh token while a
+   * same-turn step handoff keeps it.
+   */
+  private ownerToken(agent: object, key: string, turnSignal: AbortSignal, pinTurn: boolean): string {
+    let owner = this.owners.get(agent)
+    if (!owner || owner.key !== key || (pinTurn && owner.turnSignal !== turnSignal)) {
+      if (owner) this.revoke(owner.token)
+      owner = { key, token: randomBytes(32).toString('hex'), turnSignal }
+      this.owners.set(agent, owner)
+    }
+    return owner.token
+  }
+
   capture(context: Partial<AssemblyStep>): void {
     const { agent, signal } = context
     const tools = stepToolsOf(context)
@@ -301,17 +318,7 @@ export class BridgeSteps {
       step.signal.throwIfAborted()
       if (this.assemblies.get(agent) !== assembly) throw new Error('The host step has ended')
       if (this.leases.get(agent) !== entry) throw new Error('The host step has been superseded')
-      let owner = this.owners.get(agent)
-      // A bare (non-ACP) route keyed only by account must not lend its token to
-      // a different turn of the same agent: a call queued in the old turn would
-      // otherwise resolve the new turn's step after dequeue. Pin the turn signal
-      // so each turn mints a fresh token while a same-turn step handoff keeps it.
-      if (!owner || owner.key !== key || (pinTurn && owner.turnSignal !== assembly.signal)) {
-        if (owner) this.revoke(owner.token)
-        owner = { key, token: randomBytes(32).toString('hex'), turnSignal: assembly.signal }
-        this.owners.set(agent, owner)
-      }
-      token = owner.token
+      token = this.ownerToken(agent, key, assembly.signal, pinTurn)
       const prevActive = this.active.get(token)
       if (prevActive && prevActive !== step) this.pauseDispatch(prevActive)
       // Install the new step before releasing the handed-off lease so a
