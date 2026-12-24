@@ -94,3 +94,78 @@ test('cleanupStaleAccounts removes deleted account IDs from sessions.json', () =
   assert.ok(reloaded.get('sess1:acc_valid'))
   assert.equal(reloaded.get('sess1:acc_deleted'), undefined)
 })
+
+test('SessionStore prevents cross-session conversationId collisions while allowing same-session accounts', () => {
+  const f = join(dir, 'collision.json')
+  rmSync(f, { force: true })
+  const store = new SessionStore(f)
+  store.set('session-a:acc_1', { conversationId: 'conv-shared', lastMessageCount: 1, updatedAt: 100 })
+  // Same base session across a different account is allowed.
+  store.set('session-a:acc_2', { conversationId: 'conv-shared', lastMessageCount: 1, updatedAt: 150 })
+  assert.equal(store.get('session-a:acc_2')?.conversationId, 'conv-shared')
+  // Legacy `:primary` slot and bare session key belong to the same base session.
+  store.set('session-p:primary', { conversationId: 'conv-primary', lastMessageCount: 1, updatedAt: 120 })
+  store.set('session-p', { conversationId: 'conv-primary', lastMessageCount: 2, updatedAt: 130 })
+  assert.equal(store.get('session-p')?.conversationId, 'conv-primary')
+  // Different base session claiming the same conversationId is rejected.
+  store.set('session-b:acc_1', { conversationId: 'conv-shared', lastMessageCount: 1, updatedAt: 200 })
+  assert.equal(store.get('session-b:acc_1'), undefined)
+  assert.equal(store.get('session-a:acc_1')?.conversationId, 'conv-shared')
+  // A distinct conversationId for session-b works normally.
+  store.set('session-b:acc_1', { conversationId: 'conv-own', lastMessageCount: 1, updatedAt: 210 })
+  assert.equal(store.get('session-b:acc_1')?.conversationId, 'conv-own')
+})
+
+test('SessionStore blocks concurrent cross-process collision during persist', () => {
+  const f = join(dir, 'collision-concurrent.json')
+  rmSync(f, { force: true })
+  const hostA = new SessionStore(f)
+  const hostB = new SessionStore(f)
+  hostA.set('session-a:acc_1', { conversationId: 'conv-race', lastMessageCount: 1, updatedAt: 100 })
+  // hostB loaded before hostA persisted; simulate concurrent stale snapshot.
+  hostB.set('session-b:acc_1', { conversationId: 'conv-race', lastMessageCount: 1, updatedAt: 200 })
+  const reloaded = new SessionStore(f)
+  assert.equal(reloaded.get('session-a:acc_1')?.conversationId, 'conv-race')
+  assert.equal(reloaded.get('session-b:acc_1'), undefined)
+})
+
+test('SessionStore suppresses older duplicate on pre-existing on-disk collision', () => {
+  const f = join(dir, 'collision-disk.json')
+  writeFileSync(f, JSON.stringify({
+    'session-old:acc_1': { conversationId: 'conv-dup', lastMessageCount: 1, updatedAt: 100 },
+    'session-new:acc_1': { conversationId: 'conv-dup', lastMessageCount: 2, updatedAt: 200 },
+  }), 'utf8')
+  const store = new SessionStore(f)
+  assert.equal(store.get('session-old:acc_1'), undefined)
+  assert.equal(store.get('session-new:acc_1')?.conversationId, 'conv-dup')
+})
+
+test('SessionStore.all hides collided losers and disk replacement is visible immediately', async () => {
+  const f = join(dir, 'collision-reload.json')
+  rmSync(f, { force: true })
+  const live = new SessionStore(f)
+  live.set('a:dup', { conversationId: 'dup', lastMessageCount: 1, updatedAt: 100 })
+  assert.equal(live.get('a:dup')?.conversationId, 'dup')
+  // Another host replaces the binding with a newer session for the same conversation.
+  await new Promise((r) => setTimeout(r, 20))
+  writeFileSync(f, JSON.stringify({
+    'b:dup': { conversationId: 'dup', lastMessageCount: 2, updatedAt: 200 },
+  }), 'utf8')
+  assert.equal(live.get('a:dup'), undefined, 'a disk deletion must not linger in a live process')
+  assert.equal(live.get('b:dup')?.conversationId, 'dup', 'the replacement binding becomes visible')
+  assert.deepEqual(Object.keys(live.all()), ['b:dup'], 'all() matches its winner on disk')
+})
+
+test('a pre-existing collision loser can be hidden while the winner keeps updating', () => {
+  const f = join(dir, 'collision-winner-update.json')
+  writeFileSync(f, JSON.stringify({
+    'old:primary': { conversationId: 'dup', lastMessageCount: 1, updatedAt: 100 },
+    'new:primary': { conversationId: 'dup', lastMessageCount: 1, updatedAt: 200 },
+  }), 'utf8')
+  const store = new SessionStore(f)
+  assert.equal(store.get('old:primary'), undefined)
+  assert.deepEqual(Object.keys(store.all()), ['new:primary'])
+  store.set('new:primary', { conversationId: 'dup', lastMessageCount: 3, updatedAt: 300 })
+  assert.equal(store.get('new:primary')?.lastMessageCount, 3, 'the winner may update the same conversation')
+  assert.equal(store.get('old:primary'), undefined, 'the loser stays hidden')
+})
