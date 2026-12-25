@@ -11,7 +11,7 @@ export interface PtcStepToolSet {
 
 export interface PtcStepLike {
   agent: unknown
-  toolStep?: object
+  toolStep?: { declares?(entry: { name: string }): boolean }
   toolSet: PtcStepToolSet
   schemas: PtcStepSchemas
 }
@@ -34,13 +34,44 @@ export function isPtcCollapsedSchemas(schemas: readonly { name: string }[] | und
   return Boolean(schemas && schemas.length === 1 && schemas[0]?.name === 'run_code')
 }
 
+function projectSchema(entry: PtcStepSchemas[number]): PtcStepSchemas[number] {
+  return {
+    name: entry.name,
+    description: entry.description,
+    parameters: entry.parameters,
+    ...(entry._meta ? { _meta: entry._meta } : {}),
+  }
+}
+
 function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServiceView['getAll']>): PtcStepSchemas {
   const pinned = step.toolSet.view(step.agent)
-  const live = new Map(getAll(step.agent).map(entry => [entry.name, entry]))
-  return step.schemas.filter(({ name }) => {
-    const entry = pinned.get(name)
-    return entry !== undefined && live.get(name) === entry
-  })
+  const allLive = getAll(step.agent)
+  const live = new Map(allLive.map(entry => [entry.name, entry]))
+  const declares = step.toolStep?.declares?.bind(step.toolStep)
+  if (!declares) {
+    return step.schemas.filter(({ name }) => {
+      const entry = pinned.get(name)
+      return entry !== undefined && live.get(name) === entry
+    })
+  }
+  // DSH 0.2.3+ executes against `toolStep.declares(liveEntry)`. Honor that exact
+  // predicate so wrapper differences or a lagging `step.schemas` snapshot never
+  // drop admitted MCP/resource tools, while keeping orchestrator/step denials intact.
+  const seen = new Set<string>()
+  const out: PtcStepSchemas = []
+  for (const schema of step.schemas) {
+    const liveEntry = live.get(schema.name)
+    if (liveEntry !== undefined && declares(liveEntry) === true) {
+      seen.add(schema.name)
+      out.push(schema)
+    }
+  }
+  for (const liveEntry of allLive) {
+    if (seen.has(liveEntry.name) || declares(liveEntry) !== true) continue
+    seen.add(liveEntry.name)
+    out.push(projectSchema(liveEntry))
+  }
+  return out
 }
 
 /** A replacement needs a new step. An intentionally filtered catalog does not. */

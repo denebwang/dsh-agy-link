@@ -317,6 +317,39 @@ export function mountBackgroundSchedulers(ctx: Context, services: HostServices, 
   })
 }
 
+export function mountDynamicToolChangeWatch(
+  ctx: Context,
+  bridgeState: HostServices['bridgeState'],
+  isDisposed: () => boolean,
+  debounceMs = 50,
+): void {
+  const events = ctx as unknown as {
+    on?: (event: string, listener: (...args: unknown[]) => unknown) => unknown
+  }
+  if (typeof events.on !== 'function') return
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const schedule = (): void => {
+    if (isDisposed() || bridgeState.bridge === null || timer !== null) return
+    timer = setTimeout(() => {
+      timer = null
+      if (!isDisposed()) bridgeState.bridge?.noteToolsChanged()
+    }, debounceMs)
+    timer.unref?.()
+  }
+  ctx.effect(() => {
+    const unsubTools = events.on?.('tools/change', () => schedule())
+    const unsubMcp = events.on?.('mcp-manager/status', (_name, status) => {
+      const state = status && typeof status === 'object' ? (status as { state?: unknown }).state : undefined
+      if (state !== 'connecting') schedule()
+    })
+    return () => {
+      if (timer !== null) { clearTimeout(timer); timer = null }
+      if (typeof unsubTools === 'function') unsubTools()
+      if (typeof unsubMcp === 'function') unsubMcp()
+    }
+  })
+}
+
 /** Mount the MCP bridge & ask_user_question bridge controller. */
 export function mountMcpBridgeController(
   ctx: Context,
@@ -333,6 +366,9 @@ export function mountMcpBridgeController(
     resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id), log,
   })
   mountBridgedPlanReviewFix(ctx)
+  // Push `notifications/tools/list_changed` when DSH registers/removes tools or
+  // an MCP server transitions status (coalesced so bulk mounts emit one bump).
+  mountDynamicToolChangeWatch(ctx, bridgeState, isDisposed)
   const registryTargets = (cfg: ReturnType<typeof getConfig>): string[] =>
     mcpRegistryTargets(cfg, accountDirs(), isolatedHomeEnv, process.cwd())
 

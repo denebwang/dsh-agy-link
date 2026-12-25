@@ -219,7 +219,7 @@ export class BridgeSteps {
     return owner.token
   }
 
-  capture(context: Partial<AssemblyStep>): void {
+  capture(context: Partial<AssemblyStep>, onChange?: (route?: string) => void): void {
     const { agent, signal } = context
     const tools = stepToolsOf(context)
     if (agent && signal && tools) {
@@ -227,6 +227,7 @@ export class BridgeSteps {
       const previous = this.owners.get(agent)
       if (previous && (prevAssembly?.signal !== signal || !sameAdmittedTools(prevAssembly, tools))) {
         this.revoke(previous.token)
+        onChange?.(previous.token)
       }
       this.assemblies.set(agent, { agent, signal, ...tools })
     }
@@ -384,12 +385,17 @@ export class BridgeSteps {
   }
 }
 
-export function observeBridgeAssemblies(ctx: Context, steps: BridgeSteps, enabled: () => boolean): void {
+export function observeBridgeAssemblies(
+  ctx: Context,
+  steps: BridgeSteps,
+  enabled: () => boolean,
+  onChange?: (route?: string) => void,
+): void {
   // Older SDKs do not declare the 0.2.2 assembly overload.
   const events = ctx as unknown as { on(event: 'system-prompt/assemble',
     fn: (presentation: unknown, context: Partial<AssemblyStep>, next: () => Promise<unknown>) => Promise<unknown>): void }
   events.on('system-prompt/assemble', async (_presentation, context, next) => {
-    if (enabled()) steps.capture(context)
+    if (enabled()) steps.capture(context, onChange)
     return next()
   })
 }

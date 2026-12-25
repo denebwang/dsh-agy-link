@@ -42,7 +42,12 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   const services = createHostServices(ctx, entryConfig)
   const { getConfig, log, pool, quota, auth, poolAuth, acpPool, notifyPicker, bridgeState, webServerPort } = services
 
-  observeBridgeAssemblies(ctx, services.bridgeSteps, () => bridgeState.bridge !== null || (getConfig().mcpBridge && getConfig().enabled))
+  observeBridgeAssemblies(
+    ctx,
+    services.bridgeSteps,
+    () => bridgeState.bridge !== null || (getConfig().mcpBridge && getConfig().enabled),
+    (route) => bridgeState.bridge?.noteToolsChanged(route),
+  )
   runBootHygiene(services)
   if (process.platform === 'darwin') {
     const kcTimer = setTimeout(() => {
