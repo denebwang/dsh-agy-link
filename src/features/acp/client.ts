@@ -60,7 +60,7 @@ export class AcpProcess extends EventEmitter {
   private readonly pending = new Map<number, PendingRpc>()
   private readonly sessionListeners = new Map<string, Set<(u: Record<string, unknown>) => void>>()
   private readonly permissionHandlers = new Map<string, (params: Record<string, unknown>) => Promise<AcpPermissionOutcome | null>>()
-  private readonly permissionDeniers = new Map<string, (toolName: string) => boolean>()
+  private readonly permissionDeniers = new Map<string, (toolName: string, params: Record<string, unknown>) => boolean>()
   private readonly openSessions = new Set<string>()
   private readonly closing = new ClosingSessionGuard()
   private readonly closeRequests = new Map<string, Promise<boolean>>()
@@ -312,7 +312,7 @@ export class AcpProcess extends EventEmitter {
   }
 
   /** Register a synchronous per-session tool-denial predicate evaluated across all permission modes. */
-  setPermissionDenier(sessionId: string, deny: (toolName: string) => boolean): () => void {
+  setPermissionDenier(sessionId: string, deny: (toolName: string, params: Record<string, unknown>) => boolean): () => void {
     this.permissionDeniers.set(sessionId, deny)
     return () => { if (this.permissionDeniers.get(sessionId) === deny) this.permissionDeniers.delete(sessionId) }
   }
@@ -324,7 +324,7 @@ export class AcpProcess extends EventEmitter {
         this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } })
         return
       }
-      if (sid !== '' && this.permissionDeniers.get(sid)?.(describePermissionRequest(params).toolName)) {
+      if (sid !== '' && this.permissionDeniers.get(sid)?.(describePermissionRequest(params).toolName, params)) {
         this.writeLine({ jsonrpc: '2.0', id, result: { outcome: resolvePermissionOutcome(params, 'deny') } })
         return
       }

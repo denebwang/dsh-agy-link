@@ -1,4 +1,5 @@
 import { projectStepTools } from '../common/bridge-tools.ts'
+import { formatDeniedNativeToolsNotice, resolveDeniedNativeToolNames } from '../common/native-tool-policy.ts'
 import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
 import { transferReceipt } from './context-transfer-file.ts'
@@ -201,8 +202,10 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     throw new LlmError(isAux ? 'request carries no user text to forward to agy' : 'request carries no user text or images to forward to agy', Err.AGY_ERROR)
   }
   const bridge = bridgeRouting(input)
+  const deniedNative = resolveDeniedNativeToolNames({ isAux, mcpBridge: cfg.mcpBridge, mcpBridgeScope: cfg.mcpBridgeScope, stepTools: input.routingTools ?? options.tools })
+  const nativeToolHint = deniedNative.length > 0 ? `${formatDeniedNativeToolsNotice(deniedNative)}\n\n` : ''
   const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
-  const routing = (bridge?.hint ?? '') + subagentHint
+  const routing = (bridge?.hint ?? '') + nativeToolHint + subagentHint
   // A host-declared auxiliary purpose (issue #262) gets its system slot only
   // when it explicitly supplied one: dsh-timeline's level-0 report forbids
   // tools and must not inherit the main prompt, while its level-1+ summaries

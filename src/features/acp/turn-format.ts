@@ -1,5 +1,7 @@
 // Small pure formatting and staging helpers for one ACP turn.
 import { readFile } from 'node:fs/promises'
+import { isAbsolute, relative, resolve } from 'node:path'
+import { formatRestrictedNativeToolWarning, isDeniedNativeToolName, isStagedReadExemptTool } from '../../common/native-tool-policy.ts'
 import { formatRestrictedSubagentWarning, isRestrictedNativeSubagentTool } from '../../common/subagent-policy.ts'
 import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import type { RunRecording } from '../../host/recording.ts'
@@ -56,16 +58,49 @@ export function mergeAddDirs(...lists: ReadonlyArray<readonly string[] | undefin
  * enforce restricted-tool denial across all modes when `nativeSubagents` is off.
  * Returns a cleanup callback to detach the handlers once the turn ends.
  */
+function isInsideAnyDir(targetPath: string, dirs: readonly string[]): boolean {
+  if (!isAbsolute(targetPath)) return false
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  const target = norm(targetPath)
+  return dirs.some((dir) => {
+    const rel = relative(norm(dir), target)
+    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+  })
+}
+
+function isStagedReadAllowed(toolName: string, params: Record<string, unknown>, stagedReadDirs: readonly string[]): boolean {
+  if (stagedReadDirs.length === 0 || !isStagedReadExemptTool(toolName)) return false
+  const rawInput = params.toolCall && typeof params.toolCall === 'object'
+    ? (params.toolCall as { rawInput?: unknown }).rawInput
+    : undefined
+  if (!rawInput || typeof rawInput !== 'object') return false
+  const rec = rawInput as Record<string, unknown>
+  const target = [rec.Path, rec.path, rec.AbsolutePath, rec.TargetFile, rec.file_path]
+    .find((v): v is string => typeof v === 'string' && v.trim() !== '')
+  return target !== undefined && isInsideAnyDir(target.trim(), stagedReadDirs)
+}
+
 export function bindAcpPermissionBridge(
   proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'>,
   sid: string,
-  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'> },
+  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & {
+    cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'>
+    deniedNativeTools?: readonly string[]
+    stagedReadDirs?: readonly string[]
+  },
   deps: Pick<AttemptDeps, 'requestApproval' | 'hostOwnsMcpApproval' | 'log'>,
   rejections?: Set<string>,
 ): () => void {
   const cleanups: Array<() => void> = []
-  if (!input.isAux && input.cfg?.nativeSubagents === false && typeof proc.setPermissionDenier === 'function') {
-    cleanups.push(proc.setPermissionDenier(sid, (toolName) => isRestrictedNativeSubagentTool(toolName)))
+  const blockSubagents = !input.isAux && input.cfg?.nativeSubagents === false
+  const deniedSet = !input.isAux && input.deniedNativeTools?.length ? new Set(input.deniedNativeTools) : null
+  const stagedReadDirs = input.stagedReadDirs ?? []
+  if ((blockSubagents || deniedSet) && typeof proc.setPermissionDenier === 'function') {
+    cleanups.push(proc.setPermissionDenier(sid, (toolName, params) => {
+      if (blockSubagents && isRestrictedNativeSubagentTool(toolName)) return true
+      if (deniedSet && isDeniedNativeToolName(toolName, deniedSet) && !isStagedReadAllowed(toolName, params, stagedReadDirs)) return true
+      return false
+    }))
   }
   if (
     !input.isAux
@@ -131,6 +166,37 @@ export function maybeWarnRestrictedSubagent(
   })
   log?.(`acp: ${text}`)
   return true
+}
+
+/** Record one visible warning if agy emits a native tool disabled by DSH host tool policy. */
+export function maybeWarnRestrictedNativeTool(
+  toolName: string | undefined,
+  denied: ReadonlySet<string>,
+  rec: Pick<RunRecording, 'append'>,
+  alreadyWarned: boolean,
+  log?: (msg: string) => void,
+): boolean {
+  if (alreadyWarned || !toolName || !isDeniedNativeToolName(toolName, denied)) return alreadyWarned
+  const text = formatRestrictedNativeToolWarning(toolName)
+  rec.append({ kind: 'step', stepKey: 'acp-native-tool-disabled', stepKind: 'tool', text, state: 'ERROR', raw: { tool: toolName } })
+  log?.(`acp: ${text}`)
+  return true
+}
+
+/** Combined single-shot warning check for disabled native subagent and host-denied native tools. */
+export function createRestrictedToolWarner(
+  input: Pick<AttemptInput, 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'>; deniedNativeTools?: readonly string[] },
+  rec: Pick<RunRecording, 'append'>,
+  log?: (msg: string) => void,
+): (toolName: string | undefined) => void {
+  const checkSubagent = !input.isAux && input.cfg?.nativeSubagents === false
+  const deniedSet = !input.isAux && input.deniedNativeTools?.length ? new Set(input.deniedNativeTools) : null
+  let warnedSubagent = false
+  let warnedNative = false
+  return (toolName) => {
+    if (checkSubagent) warnedSubagent = maybeWarnRestrictedSubagent(toolName, rec, warnedSubagent, log)
+    if (deniedSet) warnedNative = maybeWarnRestrictedNativeTool(toolName, deniedSet, rec, warnedNative, log)
+  }
 }
 
 /** Compute per-turn idle, long-tool, max-turn, and schedule-release budgets. */

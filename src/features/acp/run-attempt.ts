@@ -42,7 +42,7 @@ export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpAsyncHoldTracker, holdAcpAsyncTurnIfNeeded } from './bg-hold.ts'
 import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { bindAcpPermissionBridge, bindInteractiveKeepalive, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
+import { bindAcpPermissionBridge, bindInteractiveKeepalive, createRestrictedToolWarner, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError, needsSharedSlot } from './auth-heal.ts'
 
@@ -141,7 +141,7 @@ async function runAcpPrompt(opts: {
   }
 
   const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps, streamState.dshApprovalRejections)
-  let warnedRestrictedSubagent = false
+  const warnRestrictedTool = createRestrictedToolWarner(input, recorder.rec, deps.log)
   let holdTracker: AcpAsyncHoldTracker | null = null
   try {
     subTracker?.start()
@@ -168,9 +168,7 @@ async function runAcpPrompt(opts: {
         else if (ev.stepKind === 'thinking' && ev.text.trim() !== '') { sawThinking = true; trailingSawThinking = true }
         else if (ev.stepKind === 'tool') {
           sawTools = true; trailingSawText = false; trailingSawThinking = false
-          if (!cfg.nativeSubagents && !input.isAux) {
-            warnedRestrictedSubagent = maybeWarnRestrictedSubagent(ev.tool?.name, recorder.rec, warnedRestrictedSubagent, deps.log)
-          }
+          warnRestrictedTool(ev.tool?.name)
         }
       }
       recorder.rec.append(ev)

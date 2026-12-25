@@ -48,6 +48,10 @@ export interface AttemptPromptInput {
   messages: readonly Message[]
   newlySentImageIds: readonly string[]
   stagedImages?: readonly { path: string; mediaType: string }[]
+  /** Native AGY built-in tools blocked because DSH host policy omitted them from this step. */
+  deniedNativeTools?: readonly string[]
+  /** Adapter-staged context-transfer/media directories exempt from native read denial. */
+  stagedReadDirs?: readonly string[]
   /** Optional system prompt text eligible for ACP `_meta.antigravity.systemPrompt.append`. */
   systemPromptAppend?: string
 }

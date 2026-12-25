@@ -2,6 +2,8 @@
 // continuation span resume, TAT rate-limit spacing, session steer/debounce
 // ownership, and AttemptDeps/AttemptInput assembly. Every function stays <= 120 lines.
 import { LlmError, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { stateDir } from '../common/config.ts'
+import { resolveDeniedNativeToolNames } from '../common/native-tool-policy.ts'
 import { isGeminiAppCompatibleModel } from '../common/gemini-app-models.ts'
 import { geminiAppAccountId } from '../common/gemini-app-types.ts'
 import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
@@ -15,7 +17,9 @@ import { resolveAttemptOverrides, waitForRunSettle, type AttemptDeps, type Attem
 import type { CallContext } from '../provider/call-context.ts'
 import type { FailoverBudget } from '../provider/failover-budget.ts'
 import type { StatusNoticeBlock } from '../provider/notices.ts'
+import { defaultContextTransferDir } from '../provider/context-delivery.ts'
 import type { PromptPlan } from '../provider/prompt.ts'
+import { defaultMediaDir } from './media.ts'
 import { promptBudgetBytes } from '../provider/prompt-budget.ts'
 import { bindingWatermarks } from '../provider/prompt-binding.ts'
 import {
@@ -371,6 +375,7 @@ export function buildAttemptDispatch(opts: {
     cliPromptPlan: opts.lease && cfg.mcpConfigScope === 'acp' && (options.agyTransport ?? cfg.transport) === 'acp'
       ? (fresh) => opts.planPrompt(fresh, true) : undefined,
     ...(opts.plan.stagedImages.length > 0 ? { stagedImages: opts.plan.stagedImages } : {}),
+    ...buildNativeToolRestriction(cfg, ctx, opts.lease?.bridgeTools ?? options.tools, opts.plan.stagedDirs),
     sessionAccountKey: opts.plan.sessionAccountKey,
     family: opts.family,
     ...(opts.routeTier === undefined ? {} : { routeTier: opts.routeTier }),
@@ -381,6 +386,24 @@ export function buildAttemptDispatch(opts: {
     ...resolveAttemptOverrides(options, cfg),
   }
   return { attemptDeps, attemptInput }
+}
+
+function buildNativeToolRestriction(
+  cfg: PluginConfig,
+  ctx: CallContext,
+  stepTools: ReadonlyArray<{ name: string }> | undefined,
+  stagedDirs: readonly string[],
+): { deniedNativeTools?: readonly string[]; stagedReadDirs?: readonly string[] } {
+  const deniedNativeTools = resolveDeniedNativeToolNames({
+    isAux: ctx.isAux,
+    mcpBridge: cfg.mcpBridge,
+    mcpBridgeScope: cfg.mcpBridgeScope,
+    stepTools,
+  })
+  if (deniedNativeTools.length === 0) return {}
+  const baseState = stateDir()
+  const stagedReadDirs = [...new Set([defaultContextTransferDir(baseState), defaultMediaDir(baseState), ...stagedDirs])]
+  return { deniedNativeTools, stagedReadDirs }
 }
 
 function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
