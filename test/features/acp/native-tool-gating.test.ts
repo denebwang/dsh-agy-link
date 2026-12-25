@@ -41,6 +41,26 @@ test('resolveDeniedNativeToolNames mirrors missing DSH tool groups only for brid
   assert.deepEqual(resolveDeniedNativeToolNames({ isAux: false, mcpBridge: true, mcpBridgeScope: 'host-only', stepTools: orchTools }), [])
   assert.deepEqual(resolveDeniedNativeToolNames({ isAux: false, mcpBridge: true, mcpBridgeScope: 'all', stepTools: [] }), [])
   assert.deepEqual(resolveDeniedNativeToolNames({ isAux: false, mcpBridge: true, mcpBridgeScope: 'all', stepTools: [{ name: 'run_code' }] }), [])
+
+  // Strict dshToolsOnly blocks every workspace group even with full DSH tools or folded [run_code],
+  // while keeping AGY-exclusive capabilities (search_web, read_url_content, generate_image, etc.) allowed.
+  const allDenied = resolveDeniedNativeToolNames({ isAux: false, mcpBridge: true, mcpBridgeScope: 'all', dshToolsOnly: true, stepTools: normalTools })
+  assert.deepEqual(allDenied, ['read_file', 'view_file', 'grep_search', 'find_by_name', 'list_dir', 'write_file', 'write_to_file', 'edit_file', 'replace_file_content', 'multi_replace_file_content', 'run_command'])
+  assert.deepEqual(
+    resolveDeniedNativeToolNames({ isAux: false, mcpBridge: true, mcpBridgeScope: 'all', dshToolsOnly: true, stepTools: [{ name: 'run_code' }] }),
+    allDenied,
+  )
+  assert.deepEqual(resolveDeniedNativeToolNames({ isAux: true, mcpBridge: true, mcpBridgeScope: 'all', dshToolsOnly: true, stepTools: normalTools }), [])
+  assert.deepEqual(resolveDeniedNativeToolNames({ isAux: false, mcpBridge: false, mcpBridgeScope: 'all', dshToolsOnly: true, stepTools: normalTools }), [])
+  assert.deepEqual(resolveDeniedNativeToolNames({ isAux: false, mcpBridge: true, mcpBridgeScope: 'host-only', dshToolsOnly: true, stepTools: normalTools }), [])
+  const deniedSet = new Set(allDenied)
+  for (const exclusive of ['search_web', 'read_url_content', 'generate_image', 'schedule', 'manage_task', 'update_steps', 'swarm', 'run_workflow']) {
+    assert.equal(isDeniedNativeToolName(exclusive, deniedSet), false, `${exclusive} must remain allowed`)
+  }
+  const notice = formatDeniedNativeToolsNotice(allDenied, true)
+  assert.match(notice, /search_web/)
+  assert.match(notice, /read_url_content/)
+  assert.match(notice, /generate_image/)
 })
 
 test('isDeniedNativeToolName never denies mcp_* prefixed calls', () => {

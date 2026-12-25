@@ -65,7 +65,7 @@ export function defaultConfig(): PluginConfig {
     mediaMaxImages: 8,
     mcpBridge: false,
     mcpSchemaDoctor: true,
-    mcpBridgeScope: 'all', mcpNativeWeb: false,
+    mcpBridgeScope: 'all', mcpNativeWeb: false, mcpDshToolsOnly: false,
     mcpConfigScope: 'global',
     mcpConfigPath: '',
     mcpToolAllowlist: '', mcpEagerTools: '', bootProbeEnabled: true,

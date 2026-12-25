@@ -71,6 +71,7 @@ export interface StatusPayload {
 	mcpBridge?: boolean;
 	mcpBridgeScope?: 'all' | 'host-only';
 	mcpNativeWeb?: boolean;
+	mcpDshToolsOnly?: boolean;
 	mcpSchemaDoctor?: boolean;
 	bridgeDiagnostic?: import('../common/bridge-tools.ts').BridgeDiagnostic | null;
 	imageTool?: boolean;

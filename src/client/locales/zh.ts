@@ -424,6 +424,8 @@ export const zh = {
   'account.priorityTitle': '优先级 #{num}',
   'config.mcpNativeWeb': '使用原生联网工具',
   'config.mcpNativeWebDesc': '优先使用 agy 自带的搜索与网页抓取。即使列入允许列表，反向桥也不提供 web_search 和 web_fetch。',
+  'config.mcpDshToolsOnly': '仅允许 DSH 工作区工具',
+  'config.mcpDshToolsOnlyDesc': '在「全部」桥接模式下禁用 agy 原生文件、搜索、编辑与命令工具（仅保留读取上下文/媒体临时文件），同时保留联网搜索、生图等 agy 独有能力。',
   'config.mcpSchemaDoctor': 'MCP Schema 自动修复',
   'config.mcpSchemaDoctorDesc': '默认开启。启动前自动校验并归一化 MCP 工具 schema，避免 agy 因不支持的 JSON Schema 关键字报错。',
   'config.addDirs': '附加工作区目录 (--add-dir)',

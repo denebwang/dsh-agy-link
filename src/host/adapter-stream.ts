@@ -398,6 +398,7 @@ function buildNativeToolRestriction(
     isAux: ctx.isAux,
     mcpBridge: cfg.mcpBridge,
     mcpBridgeScope: cfg.mcpBridgeScope,
+    dshToolsOnly: cfg.mcpDshToolsOnly,
     stepTools,
   })
   if (deniedNativeTools.length === 0) return {}

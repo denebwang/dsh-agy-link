@@ -219,6 +219,8 @@ export interface PluginConfig {
   mcpSchemaDoctor: boolean
   /** Leave web search and fetch to AGY instead of exposing the two DSH tools. */
   mcpNativeWeb: boolean
+  /** Strictly block AGY built-in workspace tools (read/search/write/exec) when mcpBridge=true and scope='all', keeping AGY-exclusive tools like web search and image generation. */
+  mcpDshToolsOnly: boolean
   mcpBridgeScope: 'all' | 'host-only'
   /** Registry destination, or `acp` to publish directly to each ACP session. */
   mcpConfigScope: 'global' | 'workspace' | 'both' | 'acp'

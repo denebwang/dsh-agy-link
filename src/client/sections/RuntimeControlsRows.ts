@@ -314,6 +314,15 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			loadingAction,
 			setCfg,
 		}) : null,
+		status.mcpBridge === true && (status.mcpBridgeScope ?? 'all') === 'all' ? boolRow({
+			t,
+			title: t('config.mcpDshToolsOnly'),
+			desc: t('config.mcpDshToolsOnlyDesc'),
+			cfgKey: 'mcpDshToolsOnly',
+			value: status.mcpDshToolsOnly === true,
+			loadingAction,
+			setCfg,
+		}) : null,
 		boolRow({
 			t,
 			title: t('config.mcpSchemaDoctor'),

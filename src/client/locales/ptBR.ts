@@ -426,6 +426,8 @@ export const ptBR: AgyDictionary = {
   'account.priorityTitle': 'Prioridade #{num}',
   'config.mcpNativeWeb': 'Usar ferramentas web nativas',
   'config.mcpNativeWebDesc': 'Use a busca e a leitura de páginas do agy quando disponíveis. A ponte omite web_search e web_fetch mesmo se permitidas.',
+  'config.mcpDshToolsOnly': 'Somente ferramentas de workspace DSH',
+  'config.mcpDshToolsOnlyDesc': 'Com escopo "all", bloqueia as ferramentas nativas de arquivo, busca, edição e comando do agy (exceto leituras de arquivos staged), mantendo recursos exclusivos como busca web e geração de imagens.',
   'config.mcpSchemaDoctor': 'Correção automática de Schema MCP',
   'config.mcpSchemaDoctorDesc': 'Ativado por padrão. Valida e normaliza schemas de ferramentas MCP antes de iniciar para evitar rejeição pelo agy.',
   'config.addDirs': 'Diretórios extras de workspace (--add-dir)',

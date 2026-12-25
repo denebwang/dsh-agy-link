@@ -36,17 +36,22 @@ const STAGED_READ_EXEMPT_TOOLS = new Set(['read_file', 'view_file'])
 
 /**
  * Compute agy built-in tool names to block for one foreground step.
- * Only active when `mcpBridge` is enabled with `mcpBridgeScope: 'all'` and the
- * step exposes an unfolded, non-empty DSH tool list (skipping bare `[run_code]`
- * PTC stubs whose inner tool grants are not visible here).
+ * Only active when `mcpBridge` is enabled with `mcpBridgeScope: 'all'`.
+ * When `dshToolsOnly` is true, every workspace group is denied even if DSH
+ * exposes matching tools (or uses a folded `[run_code]` stub), while
+ * AGY-exclusive tools (e.g. `search_web`, `read_url_content`, `generate_image`)
+ * stay allowed. Otherwise only groups absent from an unfolded, non-empty DSH
+ * tool list are denied.
  */
 export function resolveDeniedNativeToolNames(opts: {
   isAux: boolean
   mcpBridge: boolean
   mcpBridgeScope: 'all' | 'host-only'
+  dshToolsOnly?: boolean
   stepTools?: ReadonlyArray<{ name: string }>
 }): string[] {
   if (opts.isAux || !opts.mcpBridge || opts.mcpBridgeScope !== 'all') return []
+  if (opts.dshToolsOnly === true) return NATIVE_TOOL_GROUPS.flatMap((group) => group.nativeTools)
   const tools = opts.stepTools
   if (!tools || tools.length === 0) return []
   if (tools.length === 1 && tools[0]?.name === 'run_code') return []
@@ -74,13 +79,16 @@ export function isStagedReadExemptTool(toolName: string): boolean {
 }
 
 /** Prompt directive injected when DSH host policy removes native workspace capabilities. */
-export function formatDeniedNativeToolsNotice(deniedTools: readonly string[]): string {
+export function formatDeniedNativeToolsNotice(deniedTools: readonly string[], dshToolsOnly = false): string {
   const list = deniedTools.map((n) => `\`${n}\``).join(', ')
   const allowStagedRead = deniedTools.some((n) => STAGED_READ_EXEMPT_TOOLS.has(n))
   const stagedClause = allowStagedRead
     ? ' Exception: `read_file`/`view_file` may ONLY read exact adapter-staged context-transfer or media files explicitly referenced in the prompt.'
     : ''
-  return `DSH host tool policy DISABLES these native AGY tools for this turn: ${list}. Do NOT invoke them to read, search, edit, write, or execute directly; delegate or use only the bridged DSH MCP tools listed above.${stagedClause}`
+  const exclusiveClause = dshToolsOnly
+    ? ' AGY-exclusive tools (such as `search_web`, `read_url_content`, and `generate_image`) remain allowed where permitted.'
+    : ''
+  return `DSH host tool policy DISABLES these native AGY tools for this turn: ${list}. Do NOT invoke them to read, search, edit, write, or execute directly; delegate or use only the bridged DSH MCP tools listed above.${exclusiveClause}${stagedClause}`
 }
 
 /** Human-visible notice recorded once if agy attempts a denied native tool anyway. */

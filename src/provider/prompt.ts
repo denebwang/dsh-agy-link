@@ -202,8 +202,8 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     throw new LlmError(isAux ? 'request carries no user text to forward to agy' : 'request carries no user text or images to forward to agy', Err.AGY_ERROR)
   }
   const bridge = bridgeRouting(input)
-  const deniedNative = resolveDeniedNativeToolNames({ isAux, mcpBridge: cfg.mcpBridge, mcpBridgeScope: cfg.mcpBridgeScope, stepTools: input.routingTools ?? options.tools })
-  const nativeToolHint = deniedNative.length > 0 ? `${formatDeniedNativeToolsNotice(deniedNative)}\n\n` : ''
+  const deniedNative = resolveDeniedNativeToolNames({ isAux, mcpBridge: cfg.mcpBridge, mcpBridgeScope: cfg.mcpBridgeScope, dshToolsOnly: cfg.mcpDshToolsOnly, stepTools: input.routingTools ?? options.tools })
+  const nativeToolHint = deniedNative.length > 0 ? `${formatDeniedNativeToolsNotice(deniedNative, cfg.mcpDshToolsOnly)}\n\n` : ''
   const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
   const routing = (bridge?.hint ?? '') + nativeToolHint + subagentHint
   // A host-declared auxiliary purpose (issue #262) gets its system slot only
