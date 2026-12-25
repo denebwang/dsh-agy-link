@@ -207,3 +207,122 @@ test('stdio bridge emits notifications/tools/list_changed and serves dynamic uni
   child.stdin?.end()
   child.kill()
 })
+
+test('stdio bridge preserves last-good tools/list across transient no-step-binding while enforcing /call isolation', { timeout: 8_000 }, async (t) => {
+  const agent = agentFor('stdio-preserve')
+  const steps = new BridgeSteps()
+  const unity = schema('mcp__unityMCP__read_console')
+  const resList = schema('list_mcp_resources')
+  const delegate = schema('delegate')
+  const full = [schema('read'), unity, resList, delegate]
+  const restricted = [delegate]
+  let live = full
+  const makeStep = (list: typeof full) => {
+    const admitted = new Set(list)
+    return { agent, declarations: list, declares: (entry: { name: string }) => admitted.has(entry as typeof full[number]) }
+  }
+  const ac = new AbortController()
+  t.after(() => ac.abort())
+  steps.capture({ agent, signal: ac.signal, toolStep: makeStep(full) } as never)
+  const lease1 = enterHostStep(ctxFor(agent), steps, { sessionId: agent.id, signal: ac.signal, tools: full })!
+  const route = lease1.bind('acc_primary')
+  const bridge = await startMcpBridge({
+    bridgeScript: resolve('src/host/bridge.mjs'),
+    allowlist: () => '',
+    nativeWeb: () => true,
+    callRebindWaitMs: 0,
+    resolveStep: (tok) => steps.resolveDispatch(tok),
+    tools: () => ({
+      getAll: () => live,
+      execute: async ({ calls }) => ({ results: calls.map((c) => ({ callId: c.id, result: { text: 'ok:' + c.name } })) }),
+    }),
+  })
+  t.after(async () => { await bridge.close() })
+
+  const child = spawn(process.execPath, [resolve('src/host/bridge.mjs')], {
+    env: {
+      ...process.env,
+      DSH_MCP_URL: bridge.url,
+      DSH_MCP_TOKEN: bridge.token,
+      DSH_MCP_ROUTE: route,
+      DSH_MCP_SERVER_KEY: 'dsh-tools-63203',
+      DSH_MCP_STEP_WAIT_MS: '0',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  t.after(() => { child.stdin?.end(); child.kill() })
+
+  const rl = createInterface({ input: child.stdout! })
+  t.after(() => rl.close())
+  const pending = new Map<number, (msg: Record<string, unknown>) => void>()
+  let listChangedCount = 0
+  let nextListChanged: (() => void) | null = null
+  rl.on('line', (line) => {
+    const msg = JSON.parse(line) as Record<string, unknown>
+    if (msg.method === 'notifications/tools/list_changed') {
+      listChangedCount += 1
+      const fn = nextListChanged
+      nextListChanged = null
+      fn?.()
+    } else if (typeof msg.id === 'number') pending.get(msg.id)?.(msg)
+  })
+  const waitListChanged = () => new Promise<void>((res, rej) => {
+    nextListChanged = res
+    const timer = setTimeout(() => rej(new Error('timed out waiting for notifications/tools/list_changed')), 4_000)
+    timer.unref?.()
+    t.after(() => clearTimeout(timer))
+  })
+  const rpc = (id: number, method: string, params: Record<string, unknown> = {}) =>
+    new Promise<Record<string, unknown>>((res) => {
+      pending.set(id, res)
+      child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    })
+
+  await rpc(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '1' } })
+  const initial = await rpc(2, 'tools/list')
+  assert.deepEqual(
+    ((initial.result as { tools: Array<{ name: string }> }).tools).map((x) => x.name),
+    ['read', 'mcp__unityMCP__read_console', 'list_mcp_resources', 'delegate'],
+  )
+
+  // Step closes transiently -> tools/list must keep last-good list (not wipe cache with []),
+  // while tools/call must fail closed because the host step is unbound.
+  lease1.close()
+  bridge.noteToolsChanged(route)
+  const duringGap = await rpc(3, 'tools/list')
+  assert.deepEqual(
+    ((duringGap.result as { tools: Array<{ name: string }> }).tools).map((x) => x.name),
+    ['read', 'mcp__unityMCP__read_console', 'list_mcp_resources', 'delegate'],
+  )
+  const blockedCall = await rpc(4, 'tools/call', { name: 'mcp__unityMCP__read_console', arguments: {} })
+  assert.match(String((blockedCall.error as { message?: string })?.message), /no-step-binding/)
+
+  // Rebinding with the same tool set must not emit a spurious list_changed.
+  const lease2 = enterHostStep(ctxFor(agent), steps, { sessionId: agent.id, signal: ac.signal, tools: full })!
+  lease2.bind('acc_primary')
+  bridge.noteToolsChanged(route)
+  await new Promise((r) => setTimeout(r, 100))
+  assert.equal(listChangedCount, 0)
+
+  // Call succeeds again and matches tools/list.
+  const okCall = await rpc(5, 'tools/call', { name: 'mcp__unityMCP__read_console', arguments: {} })
+  assert.deepEqual((okCall.result as { content: Array<{ text: string }> }).content, [{ type: 'text', text: 'ok:mcp__unityMCP__read_console' }])
+
+  // Rebinding to a restricted orchestrator step MUST replace last-good tools/list
+  // and reject excluded unityMCP calls.
+  live = restricted
+  const changed = waitListChanged()
+  steps.capture({ agent, signal: ac.signal, toolStep: makeStep(restricted) } as never, (r) => bridge.noteToolsChanged(r))
+  const lease3 = enterHostStep(ctxFor(agent), steps, { sessionId: agent.id, signal: ac.signal, tools: restricted })!
+  lease3.bind('acc_primary')
+  bridge.noteToolsChanged(route)
+  await changed
+  const restrictedList = await rpc(6, 'tools/list')
+  assert.deepEqual(((restrictedList.result as { tools: Array<{ name: string }> }).tools).map((x) => x.name), ['delegate'])
+  const deniedCall = await rpc(7, 'tools/call', { name: 'mcp__unityMCP__read_console', arguments: {} })
+  assert.match(String((deniedCall.error as { message?: string })?.message), /unknown tool/)
+  lease3.close()
+  rl.close()
+  child.stdin?.end()
+  child.kill()
+})

@@ -240,6 +240,7 @@ let toolsEpoch = -1
 let watchingTools = false
 const toolWatch = new AbortController()
 let lastToolsKey = null
+let lastGoodPublicTools = null
 let sawUnboundTools = false
 
 function publicTools(tools) {
@@ -251,10 +252,12 @@ async function reconcileTools(epoch, announceChange) {
   if (toolWatch.signal.aborted || (snapshot.epoch !== undefined && snapshot.epoch < toolsEpoch)) return
   toolsEpoch = Math.max(toolsEpoch, snapshot.epoch ?? epoch)
   if (snapshot.reason === 'no-step-binding' || (sawUnboundTools && snapshot.tools.length === 0)) return
-  const nextKey = JSON.stringify(publicTools(snapshot.tools))
+  const pub = publicTools(snapshot.tools)
+  const nextKey = JSON.stringify(pub)
   const changed = sawUnboundTools
     || (announceChange && (ROUTE === '' || nextKey !== lastToolsKey))
   sawUnboundTools = false
+  lastGoodPublicTools = pub
   lastToolsKey = nextKey
   if (changed) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
 }
@@ -295,13 +298,28 @@ async function handle(id, method, params) {
   if (method === 'tools/list') {
     const res = await fetchTools()
     const pub = publicTools(res.tools)
-    sawUnboundTools = res.reason === 'no-step-binding'
+    const unbound = res.reason === 'no-step-binding'
     if (toolsEpoch === -1 && res.epoch !== undefined) toolsEpoch = res.epoch
-    if (!sawUnboundTools) lastToolsKey = JSON.stringify(pub)
+    if (!unbound) {
+      sawUnboundTools = false
+      lastGoodPublicTools = pub
+      lastToolsKey = JSON.stringify(pub)
+      send({ jsonrpc: '2.0', id, result: { tools: pub } })
+      return;
+    }
+    // Preserve last-good descriptors across transient no-step-binding gaps so
+    // agy does not wipe <appDataDir>/mcp/<server>/*.json; /call still enforces
+    // live step authorization on the host. Ignore stale pre-bind empty replies.
+    const staleEmpty = res.epoch !== undefined && toolsEpoch !== -1 && res.epoch < toolsEpoch
+    if (lastGoodPublicTools !== null && !staleEmpty) {
+      send({ jsonrpc: '2.0', id, result: { tools: lastGoodPublicTools } })
+      return;
+    }
+    sawUnboundTools = true
     send({ jsonrpc: '2.0', id, result: { tools: pub } })
     // The watcher may have observed the bind before this empty reply arrived.
     // Recheck without waiting for another epoch or the long poll to time out.
-    if (sawUnboundTools) void reconcileTools(toolsEpoch, false).catch(() => {})
+    void reconcileTools(toolsEpoch, false).catch(() => {})
     return;
   }
   if (method === 'tools/call') {
