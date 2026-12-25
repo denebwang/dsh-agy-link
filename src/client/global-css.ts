@@ -11,6 +11,10 @@ export const GLOBAL_CSS = `${MODAL_CSS}
 	0% { transform: rotate(0deg); }
 	100% { transform: rotate(360deg); }
 }
+@keyframes agy-live-pulse {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.38; }
+}
 
 :root, body {
 	--agy-font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif);
@@ -297,6 +301,14 @@ body.dark,
 	height: 8px;
 	border-radius: 50%;
 }
+.agy-live-dot {
+	display: inline-block;
+	width: 5.5px;
+	height: 5.5px;
+	border-radius: 50%;
+	flex-shrink: 0;
+	animation: agy-live-pulse 2s ease-in-out infinite;
+}
 .agy-card-hover {
 	contain: layout style;
 	min-height: 112px;
@@ -422,6 +434,14 @@ html:not(.agy-scrolling) .agy-card-hover:hover {
    list follows color-scheme, so mirror the shell theme here too. */
 select.agy-select { color-scheme: light; }
 body[data-ds-dark-theme] select.agy-select { color-scheme: dark; }
+
+@media (prefers-reduced-motion: reduce) {
+	.agy-spinner,
+	.agy-live-dot,
+	.agy-shimmer-track::after {
+		animation: none !important;
+	}
+}
 
 ${RESPONSIVE_CSS}
 `;

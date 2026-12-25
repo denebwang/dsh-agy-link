@@ -19,7 +19,7 @@ import type { GeminiAppBridge } from '../provider/adapter-contract.ts'
 import { AuthHelper } from './auth.ts'
 import { BridgeSteps } from './bridge-steps.ts'
 import { createCachedConfigResolver } from './config-cache.ts'
-import { collectSessionCwds, readSessionImage, resolveSessionGoal, sessionWorkingCwd } from './dsh-session-bridge.ts'
+import { collectSessionCwds, readSessionImage, resolveSessionGoal, sessionWorkingCwd, sessionWorkspaceDirs } from './dsh-session-bridge.ts'
 import { createEffortUnsupportedStore } from './effort-unsupported-store.ts'
 import { GeminiAppHostService } from './gemini-app-service.ts'
 import { GeminiKeyPoolManager } from './gemini-key-pool.ts'
@@ -353,20 +353,21 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     geminiAppBridge: makeGeminiAppBridge(() => geminiAppRef),
     quota, quotaRefresher, semaphore, runs, acpPool, backgroundWakeup, bridgeState, askBridgeState,
     bridgeSteps, webServerPort, effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
-    sessionWorkspace, consumeForcedPlanMode: forcedPlan.consume, appendAcpNotice,
+    sessionWorkspace, sessionWorkspaceDirs: (id: string) => sessionWorkspaceDirs(ctx, sessionsSvc(), id), consumeForcedPlanMode: forcedPlan.consume, appendAcpNotice,
     isMirrorToolAvailable: (sessionId) => (mirrorToolCheck ? mirrorToolCheck(sessionId) : true),
     onRun: (info) => { state.lastRun = info }, onParser: (p) => { state.lastParser = p },
   })
   adapterRef = adapter
+  const mediaDir = (): string => { const cfg = getConfig(); return cfg.mediaDir !== '' ? cfg.mediaDir : defaultMediaDir(stateDir()) }
   const geminiApp = new GeminiAppHostService({
     resolveWorkdir: (sid) => (sid ? sessionWorkspace(sid) : undefined) ?? getConfig().workspaceRoot ?? process.cwd(),
     resolveGlobalProxy: () => getConfig().proxyUrl.trim() || detectSystemProxyNonBlocking() || undefined,
-    onChanged: notifyPicker,
+    onChanged: () => { routingBus.notify(); notifyPicker() },
     log,
   })
   geminiAppRef = geminiApp
   const aux = createAuxFeatureServices({
-    ctx, getConfig, bin, version, resolveVersion, log, pool, geminiKeys, catalog, semaphore, store, adapter,
+    ctx, getConfig, bin, version, resolveVersion, log, pool, geminiKeys, geminiApp, mediaDir, catalog, semaphore, store, adapter,
     effortUnsupported: () => effortStore.read(), rememberEffortUnsupported: rememberEffortGuarded,
     sessionsSvc, sessionAuto, sessionWorkspace, appendRecordTo,
   })
@@ -381,13 +382,13 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   return {
     getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, geminiApp, routingBus,
     quota, quotaRefresher, warmup, semaphore, catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup,
-    ecosystem, imageService: aux.imageService, translation: aux.translation, translationWorkers: aux.translationWorkers,
+    ecosystem, imageService: aux.imageService, mediaService: aux.mediaService, translation: aux.translation, translationWorkers: aux.translationWorkers,
     btw: aux.btw, setOverride, armForcedPlan: forcedPlan.arm, clearForcedPlan: forcedPlan.clear,
     readSessionImage: (ref: import('./media.ts').MediaRefLike) => readSessionImage(ctx, dshHome(), ref),
     readEffortUnsupported: effortStore.read, rememberEffortUnsupported: rememberEffortGuarded,
     sessionsSvc, sessionAuto, sessionWorkspace,
     get lastRun() { return state.lastRun }, get lastParser() { return state.lastParser },
-    mediaDir: (): string => { const cfg = getConfig(); return cfg.mediaDir !== '' ? cfg.mediaDir : defaultMediaDir(stateDir()) },
+    mediaDir,
     bridgeState, askBridgeState, bridgeSteps, webServerPort,
     mcpToolReport: () => bridgeState.bridge?.toolReport?.() ?? null,
     activeCwds: (): string[] => collectSessionCwds(sessionsSvc(), ctx),

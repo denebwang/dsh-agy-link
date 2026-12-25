@@ -92,12 +92,23 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
   const { cfg, deps, input, rec, stderrText: errText, logText, quotaFailover: liveQf } = opts
   const msg = opts.err instanceof Error ? opts.err.message : String(opts.err)
   const rawErrText = joinUniqueErrParts([msg, errText, liveQf?.rawErrorText])
+  const evidence = {
+    rawErrText,
+    authFailureText: '',
+    stderrTail: errText,
+    stdoutHead: '',
+    runLogText: logText,
+  }
+  const transport = isTransportFailure(evidence)
+  const callerAborted = Boolean(input.signal?.aborted) || rec.isAbortRequested
   // A quota-triggered kill is not a timeout and not the user aborting: its
   // classification comes from the quota evidence, not from the error text.
+  // Transport failures whose text mentions `aborted`/`canceled` (e.g.
+  // ECONNABORTED) must classify as NETWORK when the caller did not abort.
   const timedOut = liveQf === null && /timed out/i.test(msg)
   const aborted = !opts.quotaCancelled && liveQf === null
-    && (Boolean(input.signal?.aborted) || rec.isAbortRequested
-      || (opts.failureBanner === undefined && /aborted|cancelled|canceled/i.test(msg)))
+    && (callerAborted
+      || (opts.failureBanner === undefined && !transport && /aborted|cancelled|canceled/i.test(msg)))
   const outcome: RunOutcome = {
     code: 1,
     signal: null,
@@ -108,14 +119,6 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
     stderrTail: errText !== '' ? errText : msg.trim(),
     durationMs: Date.now() - opts.startedAt,
   }
-  const evidence = {
-    rawErrText,
-    authFailureText: '',
-    stderrTail: errText,
-    stdoutHead: '',
-    runLogText: logText,
-  }
-  const transport = isTransportFailure(evidence)
   const failure = classifyFailure({
     cfg,
     outcome,

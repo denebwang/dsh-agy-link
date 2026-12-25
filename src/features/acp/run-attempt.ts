@@ -44,6 +44,7 @@ import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcr
 import { reportAcpCacheTurn } from './cache-turn.ts'
 import { bindAcpPermissionBridge, bindInteractiveKeepalive, createRestrictedToolWarner, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
+import { bindRunSteer } from './steer.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError, needsSharedSlot } from './auth-heal.ts'
 
 /** Drive one prompt and classify what happened. Never settles, never cleans up. */
@@ -96,8 +97,7 @@ async function runAcpPrompt(opts: {
       proc.cancelSession(sid)
     },
   })
-  let keepaliveTurn: (() => void) | null = null
-  let keepaliveHold: (() => void) | null = null
+  let keepaliveTurn: (() => void) | null = null, keepaliveHold: (() => void) | null = null
   const unbindAskPulse = bindInteractiveKeepalive(recorder.rec, () => { keepaliveTurn?.(); keepaliveHold?.() })
   const subTracker = !input.isAux && sid !== ''
     ? new SubagentTracker({
@@ -115,7 +115,8 @@ async function runAcpPrompt(opts: {
   const usageTailer = !input.isAux && sid !== ''
     ? new AcpTranscriptUsageTailer(sid, recorder.rec.accountHome)
     : null
-  const bgWait = createBackgroundWaitMonitor(subTracker, recorder)
+  let holdTracker: AcpAsyncHoldTracker | null = null
+  const bgWait = createBackgroundWaitMonitor(subTracker, recorder, () => holdTracker)
   // Orchestration ledger: the only place that knows which seat is speaking, what
   // the agent's plan/checklist is, and the real context window. ACP sends the
   // seat attribution only inside transcript.jsonl, which the tailer above reads,
@@ -142,7 +143,6 @@ async function runAcpPrompt(opts: {
 
   const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps, streamState.dshApprovalRejections)
   const warnRestrictedTool = createRestrictedToolWarner(input, recorder.rec, deps.log)
-  let holdTracker: AcpAsyncHoldTracker | null = null
   try {
     subTracker?.start()
     bgWait?.start()
@@ -207,6 +207,7 @@ async function runAcpPrompt(opts: {
         longToolIdleMs,
         maxTurnMs: maxTurnOverride ?? maxTurnMs,
         onKeepaliveReady: (trigger) => { keepaliveTurn = trigger },
+        onSteerReady: bindRunSteer(recorder.rec, input),
         ...(hasBackgroundWork ? { hasBackgroundWork: true } : {}),
         ...(scheduleReleaseMs > 0 ? { scheduleReleaseMs } : {}),
         onScheduleRelease: ({ delayMs }) => {
@@ -322,7 +323,7 @@ async function runAcpPrompt(opts: {
     if (quotaBanner !== undefined) throw new Error(quotaBanner)
     const resolvedInTurn = holdTracker?.getResolvedWork()
     if (!quotaCancelled && isCancelled()) {
-      return buildAcpPromptOutcome({ kind: 'aborted', code: Err.AGY_ERROR, message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), { ...(resolvedInTurn ? { resolvedInTurn } : {}), ...(releaseHoldPin ? { releaseHoldPin } : {}) })
+      return buildAcpPromptOutcome({ kind: 'aborted', code: 'ABORTED', message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), { ...(resolvedInTurn ? { resolvedInTurn } : {}), ...(releaseHoldPin ? { releaseHoldPin } : {}) })
     }
     if (resEv.kind === 'result' && !resEv.ok && (resEv.response === '' || isNonConsumableResultError(resEv.ok, resEv.error, resEv.response))) {
       throw new Error(resEv.error ?? 'ACP prompt returned error without response')

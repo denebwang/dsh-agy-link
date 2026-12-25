@@ -88,6 +88,26 @@ test('writeMcpConfig preserves truncated/unreadable/invalid existing config inst
   assert.equal(readFileSync(invalidShape, 'utf8'), invalidBytes)
 })
 
+test('writeMcpConfig accepts a 0-byte registry file and restores its exact 0 bytes', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-379-zero-byte-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'mcp_config.json')
+  writeFileSync(file, '')
+  const restore = writeMcpConfig(file, fakeBridge(4319), undefined, false)
+  assert.equal(restore.written, true, '0-byte file should be writable')
+  const merged = JSON.parse(readFileSync(file, 'utf8'))
+  assert.ok(mcpServerKey(4319) in merged.mcpServers)
+  assert.equal(restore(), true, 'restore settles')
+  assert.equal(existsSync(file), true, 'pre-existing 0-byte file is restored, not deleted')
+  assert.equal(readFileSync(file, 'utf8'), '', 'restores exact original 0 bytes')
+
+  // Non-zero whitespace-only content is still treated as unparseable/truncated.
+  const wsFile = join(dir, 'ws.json')
+  writeFileSync(wsFile, '   \n')
+  assert.equal(writeMcpConfig(wsFile, fakeBridge(4319), undefined, false).written, false)
+  assert.equal(readFileSync(wsFile, 'utf8'), '   \n')
+})
+
 test('writeMcpConfig merges into a BOM registry and restores its exact bytes (issue #379)', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-379-bom-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

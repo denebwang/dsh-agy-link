@@ -5,6 +5,9 @@
 // merge into or restore such a file must preserve it and warn, and only a
 // confirmed-missing file (ENOENT) may be initialised from scratch. Collapsing
 // "unreadable" into "missing/empty" is how existing user settings get wiped.
+// A strictly 0-byte file carries no user settings to lose, so it reads as an
+// empty object (`text: ''`, `doc: {}`) and can be populated while still letting
+// restore write back the original 0 bytes.
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 
@@ -15,6 +18,7 @@ export type JsonConfigRead =
   | { status: 'unreadable'; reason: string }
 
 function classify(text: string): JsonConfigRead {
+  if (text.length === 0) return { status: 'ok', text: '', doc: {} }
   let parsed: unknown
   try {
     parsed = JSON.parse(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text)

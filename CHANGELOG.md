@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.6.200 (2026-12-25)
+
+### English
+
+- **Perf(client, http): memoize tool-card parsing and rendering, slim DOM observers, add `/session-view` & `/status` ETag `304`, and respect `prefers-reduced-motion`.**
+  - **Toolview caching & memoization:** Cache `parseArgs`, `mirrorInfo`, `mirrorCardModel`, `runCodeModel`, and synthetic `run_code` mirror blocks per `ToolBlock` via `WeakMap`, reuse parsed `info` in `buildCardModel`, and wrap registered `agy_tool` and `run_code` toolviews with `React.memo` using `sameToolViewProps` / `sameToolBlock` comparators so streaming ticks skip unchanged cards.
+  - **DOM observer slimming:** Update `hasRelevantCompactionMutation` to match exact selectors and inspect legacy escaped text only on leaf `<p>` nodes (`childElementCount === 0`) or small containers (≤3 children) instead of flattening `el.textContent` on large added `<div>`/`<blockquote>` subtrees; scope `installSettingsNavIcon` observer triggers to `[role="dialog"]` / `.dsh-settings-nav` mutations.
+  - **HTTP polling ETag `304`:** Send `If-None-Match` in client `/session-view` polling (skipping JSON parsing and re-renders on `304`, interval `1.5s` → `2.5s`); extend `sendJsonWithEtag` with optional `etagBody` and compute `/status` ETags excluding volatile diagnostic fields (`cacheStats`, `lastRun`) while still returning them on `200`.
+  - **Reduced-motion support:** Honor `@media (prefers-reduced-motion: reduce)` across `.agy-spinner`, `.agy-live-dot`, `.agy-shimmer-track::after`, `.agy-tsl-spinner`, and image/sidebar media spinners.
+
+### 中文
+
+- **性能(client, http)：缓存工具卡解析与渲染、瘦身 DOM 观察器、补齐 `/session-view` 与 `/status` 的 `ETag / 304` 并尊重 `prefers-reduced-motion`。**
+  - **工具卡缓存与 memo：** 对 `parseArgs`、`mirrorInfo`、`mirrorCardModel`、`runCodeModel` 与 `run_code` 合成镜像块按 `ToolBlock` 做 `WeakMap` 缓存并在 `buildCardModel` 中复用已解析的 `info`；为注册的 `agy_tool` 与 `run_code` 视图外包 `React.memo`（`sameToolViewProps` / `sameToolBlock`），流式输出跳过未变化卡片。
+  - **DOM 观察器瘦身：** `hasRelevantCompactionMutation` 禁止对大 `<div>`/`<blockquote>` 读取全子树 `el.textContent`，改为先匹配精确选择器并仅对叶子 `<p>` 或 ≤3 子节点的小容器检查旧版转义文本；`installSettingsNavIcon` 仅在 `[role="dialog"]` / `.dsh-settings-nav` 相关变动时触发同步。
+  - **轮询 ETag `304`：** 客户端 `/session-view` 轮询携带 `If-None-Match`（命中 `304` 零解析零重渲染，周期由 `1.5s` 调至 `2.5s`）；`sendJsonWithEtag` 新增可选 `etagBody`，`/status` 排除易变诊断字段（`cacheStats`、`lastRun`）计算 ETag，`200` 响应仍完整携带。
+  - **减弱动态效果：** 为 `.agy-spinner`、`.agy-live-dot`、`.agy-shimmer-track::after`、`.agy-tsl-spinner` 及图片/侧栏媒体转圈动画补齐 `@media (prefers-reduced-motion: reduce)` 停止规则。
+
+## 0.6.199 (2026-12-25)
+
+### English
+
+- **Fix(host, provider): propagate DSH v0.4 multi-folder workspace directories (PR #437, thanks @handsomexdd1024).** Resolve additional workspace directory resources from `workspaceRegistry.environments` (preferring the latest `environment/change` event, falling back to `resolveBySession` and parent subagent sessions, while preserving worktree isolation) and `runtime-context` (`session-environment:other-directories`), propagating them to CLI `--add-dir`, ACP `additionalDirectories`, and `activeCwds()` (`/media`, `/open`, `/embed`, `/ecosystem`). When `forwardSystemPrompt` is `false`, forward only the concise `Other directories of this session: [...]` line under a hash-watermarked snapshot key.
+- **Fix(tools): declare `host: 'independent'` on agy DSH tools for DSH 0.3/0.4 Execution Host sessions (issue #436).** Tag `agy_tool`, `agy_ask`, `agy_image`, `agy_media`, and `agy_research` via `defineHostIndependentTool` so mirrored tool cards and host-side Antigravity/Gemini tools no longer fail with `HOST_UNSUPPORTED` on SSH/WSL execution hosts.
+- **Feat(acp): steer the running agy turn natively instead of restarting it (PR #427, thanks @Ronnoc).** On ACP transport, mid-turn `next-step` messages join the live turn via a second `session/prompt` without interrupting running tools, settling only on the newest request and advancing message watermarks; model/account switches, compactions, attachments, slash commands, bridged tool results, or refusal/timeout cleanly fall back to cancel-and-restart.
+- **Fix(windows): resolve `agy 1.5.30+` / `1.6.4` unified credential slot and fix probe-home NTFS junction errors (issues #431, #421; PR #432, thanks @denebwang).** Route Windows Credential Manager access across `gemini:antigravity-unified` and `gemini:antigravity` based on `AGY_UNIFIED_LOGIN` and `~/.gemini/antigravity-unified-session` with fail-closed `ERROR_NOT_FOUND` vs I/O-error distinction; switch Windows zero-MCP `probe-home/.gemini/antigravity-cli` to a real directory (losslessly self-healing legacy junctions) so Go `os.MkdirAll` no longer fails with `Cannot create a file when that file already exists`, and sync `.gemini/antigravity-unified-session` into probe homes across platforms.
+- **Fix(quota, acp): unblock mid-window quota refills, keep paid idle 3P 5h buckets, and fix async-hold transcript ordering (PR #435, thanks @running-syh).** Remove drained-window monotonic clamping, reconcile cooldowns on authoritative mid-window refills (≥15% jump), forward `cache/default_project_id.txt` in REST quota/reset calls, preserve 100% idle `3p-5h` on paid accounts with a real 5h bucket (while keeping #143 free-tier stripping), respect task/subagent spawn and completion causal boundaries in `AcpAsyncHoldTracker`, and reset/dedupe post-tool synthetic replies in `holdAcpAsyncTurnIfNeeded`.
+- **Feat(media): add orthogonal media & deep research capabilities behind experimental opt-in switches.** Add `agy_media` (video/music/TTS) and `agy_research` (Deep Research) with Cost Gate billing protection, per-capability bucket cooldowns, egress×instance concurrency control, and multi-account rotation across Gemini App and Gemini API `v1beta`; gate registration behind default-off Experimental toggles in Settings and Cost-Gate authorized backends.
+- **Chore(models, ui, macos, perf): drop retired Argon/GPT-OSS families, fold Orchestrator picker row, harden macOS keychain hygiene, and reduce DOM/ACP overhead.** Remove retired Argon and `openai` (GPT-OSS) families with transparent state migration; fold `gemini-pro-orchestrator*` into one `Orchestrator` row with per-account wire-slug selection; brand active account card borders by pinned family; add macOS boot-id invalidation (`50ms` async check) and hot-toggle quarantine for `macFileAuthOnly`; pre-filter embed and self-injected decision-chip DOM mutations, show running task count in the Orchestration tooltip, and refine multi-wave `BackgroundWaitMonitor` / `TaskActivityTracker` tracking.
+
+### 中文
+
+- **修复(host, provider)：透传 DSH v0.4 多文件夹工作区目录（PR #437，感谢 @handsomexdd1024）。** 从 `workspaceRegistry.environments`（优先最新 `environment/change` 事件，回退 `resolveBySession` 与父子代理会话，同时保持 worktree 隔离）及 `runtime-context`（`session-environment:other-directories`）解析附加工作区目录，自动并入 CLI `--add-dir`、ACP `additionalDirectories` 与 `activeCwds()`（`/media`、`/open`、`/embed`、`/ecosystem`）；在 `forwardSystemPrompt: false` 时仅按独立快照哈希水印透传精简的 `Other directories of this session: [...]` 目录提示。
+- **修复(tools)：为 DSH 0.3/0.4 Execution Host 模式声明 `host: 'independent'`（issue #436）。** 通过 `defineHostIndependentTool` 为 `agy_tool`、`agy_ask`、`agy_image`、`agy_media` 与 `agy_research` 标注 `host: 'independent'`，解决 SSH / WSL 非本地执行主机下触发 `HOST_UNSUPPORTED` 的问题。
+- **新特性(acp)：支持 ACP 原生轮内插话（steer），不再中断重跑（PR #427，感谢 @Ronnoc）。** ACP 传输下收到 `next-step` 插话时直接发送第二条 `session/prompt` 并入当前回合，不中断运行中工具，仅由最新请求结算回合并推进消息水印；遇到换模型/换号、压缩、附件、斜杠命令、桥接结果或拒收/超时时平滑回退取消重跑。
+- **修复(windows)：适配 `agy 1.5.30+` / `1.6.4` 统一凭据槽并修复 probe-home NTFS junction 报错（issue #431、#421；PR #432，感谢 @denebwang）。** 按 `AGY_UNIFIED_LOGIN` 与 `~/.gemini/antigravity-unified-session` 路由 `gemini:antigravity-unified` / `gemini:antigravity` 凭据槽并严格区分 `ERROR_NOT_FOUND` 与 I/O 错误（fail-closed）；Windows 零 MCP 探针目录的 `.gemini/antigravity-cli` 改为真实目录（无损自愈旧版遗留 junction），消除 Go `os.MkdirAll` 的 `Cannot create a file when that file already exists` 错误，并在全平台同步 `.gemini/antigravity-unified-session`。
+- **修复(quota, acp)：解除窗口内配额回升下钳、保留付费闲置 3P 5h 桶并修复 async-hold 日志因果序（PR #435，感谢 @running-syh）。** 移除旧版单调下钳并在窗口内权威大幅回升（≥15%）时自动解除过时冷却，REST 配额与重置卡透传 `default_project_id.txt`；付费号存在真实 5h 桶时保留 100% 闲置 `3p-5h`（保留 #143 免费号剔除规则）；`AcpAsyncHoldTracker` 维护任务/子代理启动与完成因果边界，`bg-hold` 工具调用后重置并去重合成回复。
+- **新特性(media)：新增正交多模态媒体与深度研究能力（实验性默认关闭）。** 新增 `agy_media`（视频/音乐/TTS）与 `agy_research`（Deep Research），内置 Cost Gate 计费防护、按能力桶冷却、出口×实例并发控制与 Gemini App / Gemini API `v1beta` 多账号轮换，并在设置页「功能 → 实验性功能」提供默认关闭开关与已授权后端门控。
+- **优化(models, ui, macos, perf)：移除已下架 Argon/GPT-OSS 族、折叠统一 Orchestrator 行、加固 macOS 钥匙串自愈并优化前端与后台任务追踪。** 透明迁移移除已下架 Argon 与 `openai`（GPT-OSS）族；将 `gemini-pro-orchestrator*` 折叠为单一 `Orchestrator` 选项并按账号自动映射真实 wire slug；活跃账号卡片边框按钉选模型族显示品牌色；macOS 钥匙串缓存新增 `bootId` 重启失效（50ms 异步预检）及 `macFileAuthOnly` 热切换隔离；新增 embed 与决策卡片自注入 DOM 变更预过滤、编排按钮运行中任务数提示及多波次 `BackgroundWaitMonitor` / `TaskActivityTracker` 改进。
+
 ## 0.6.198 (2026-12-25)
 
 ### English

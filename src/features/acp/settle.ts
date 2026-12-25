@@ -421,7 +421,7 @@ export async function settleEarlyAbort(
 ): Promise<RunRecording> {
   const recorder = createAttemptRecorder(deps, input.cfg, input.account, sid ?? input.binding?.conversationId, false)
   recorder.setTrackerSession?.(input.sessionKey)
-  const failure: AttemptFailure = { kind: 'aborted', code: Err.AGY_ERROR, message }
+  const failure: AttemptFailure = { kind: 'aborted', code: 'ABORTED', message }
   try {
     await settleAcpOutcome({
       deps, input, rec: recorder.rec, account: input.account, sid,
