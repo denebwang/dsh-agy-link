@@ -351,26 +351,35 @@ export function mountDynamicToolChangeWatch(
   debounceMs = 50,
 ): void {
   const events = ctx as unknown as {
-    on?: (event: string, listener: (...args: unknown[]) => unknown) => unknown
+    on?: (event: string, listener: (...args: unknown[]) => unknown, opts?: { global?: boolean }) => unknown
   }
   if (typeof events.on !== 'function') return
   let timer: ReturnType<typeof setTimeout> | null = null
+  let maxTimer: ReturnType<typeof setTimeout> | null = null
+  const flush = (): void => {
+    if (timer !== null) { clearTimeout(timer); timer = null }
+    if (maxTimer !== null) { clearTimeout(maxTimer); maxTimer = null }
+    if (!isDisposed()) bridgeState.bridge?.noteToolsChanged()
+  }
   const schedule = (): void => {
-    if (isDisposed() || bridgeState.bridge === null || timer !== null) return
-    timer = setTimeout(() => {
-      timer = null
-      if (!isDisposed()) bridgeState.bridge?.noteToolsChanged()
-    }, debounceMs)
+    if (isDisposed() || bridgeState.bridge === null) return
+    if (timer !== null) clearTimeout(timer)
+    timer = setTimeout(flush, debounceMs)
     timer.unref?.()
+    if (maxTimer === null) {
+      maxTimer = setTimeout(flush, Math.max(debounceMs * 4, debounceMs))
+      maxTimer.unref?.()
+    }
   }
   ctx.effect(() => {
-    const unsubTools = events.on?.('tools/change', () => schedule())
+    const unsubTools = events.on?.('tools/change', () => schedule(), { global: true })
     const unsubMcp = events.on?.('mcp-manager/status', (_name, status) => {
       const state = status && typeof status === 'object' ? (status as { state?: unknown }).state : undefined
       if (state !== 'connecting') schedule()
-    })
+    }, { global: true })
     return () => {
       if (timer !== null) { clearTimeout(timer); timer = null }
+      if (maxTimer !== null) { clearTimeout(maxTimer); maxTimer = null }
       if (typeof unsubTools === 'function') unsubTools()
       if (typeof unsubMcp === 'function') unsubMcp()
     }
@@ -428,7 +437,7 @@ export function mountMcpBridgeController(
           scope: () => getConfig().mcpBridgeScope,
           alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
           eagerTools: () => getConfig().mcpEagerTools,
-          lazyMcpTools: createLazyMcpCapability({ version: () => services.status.version, resolveVersion: services.resolveVersion }),
+          lazyMcpTools: createLazyMcpCapability({ version: () => services.status.version, resolveVersion: services.resolveVersion, log }),
           resolveStep: (token) => services.bridgeSteps.resolveDispatch(token),
           ...mcpBridgeUserQuestionsOpts(ctx, { getConfig, resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id) }),
           log,

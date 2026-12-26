@@ -5,6 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
+import { isExternalMcpToolName } from '../common/bridge-tools.ts'
 import { semverAtLeast } from '../domain/quota/identity.ts'
 
 export const MIN_LAZY_MCP_AGY_VERSION = '1.5.26'
@@ -18,20 +19,55 @@ export function createLazyMcpCapability(opts: {
   version: () => string | null | undefined
   resolveVersion: () => Promise<string | null | undefined> | string | null | undefined
   timeoutMs?: number
+  log?: (message: string) => void
 }): () => boolean | Promise<boolean> {
   let probe: Promise<boolean> | undefined
+  let loggedLegacyReason: string | null = null
+  const noteLegacy = (reason: string, detail: string): void => {
+    if (loggedLegacyReason === reason) return
+    loggedLegacyReason = reason
+    logMcpDiagnostic(opts.log, detail)
+  }
   return () => {
     const known = opts.version()
-    if (known) return supportsLazyMcpTools(known)
+    if (known) {
+      const modern = supportsLazyMcpTools(known)
+      if (!modern) {
+        noteLegacy(
+          'version:' + known,
+          `[mcp] agy ${known} < ${MIN_LAZY_MCP_AGY_VERSION} — using legacy ${DEFAULT_MCP_TOKEN_BUDGET}-token toolbox pruning`,
+        )
+      }
+      return modern
+    }
     if (probe) return probe
 
     let timer: ReturnType<typeof setTimeout> | undefined
+    let timedOut = false
     const timeout = new Promise<null>(resolve => {
-      timer = setTimeout(() => resolve(null), opts.timeoutMs ?? LAZY_MCP_PROBE_TIMEOUT_MS)
+      timer = setTimeout(() => { timedOut = true; resolve(null) }, opts.timeoutMs ?? LAZY_MCP_PROBE_TIMEOUT_MS)
       timer.unref?.()
     })
     probe = Promise.race([Promise.resolve().then(() => opts.resolveVersion()).catch(() => null), timeout])
-      .then(probed => supportsLazyMcpTools(probed ?? opts.version()))
+      .then(probed => {
+        const resolved = probed ?? opts.version()
+        const modern = supportsLazyMcpTools(resolved)
+        if (!modern) {
+          if (!resolved) {
+            const cause = timedOut ? 'probe timed out' : 'version probe returned null'
+            noteLegacy(
+              'unknown:' + cause,
+              `[mcp] AGY version unknown (${cause}) — falling back to legacy ${DEFAULT_MCP_TOKEN_BUDGET}-token toolbox pruning; external mcp__* tools may be pruned until AGY >= ${MIN_LAZY_MCP_AGY_VERSION} is detected`,
+            )
+          } else {
+            noteLegacy(
+              'version:' + resolved,
+              `[mcp] agy ${resolved} < ${MIN_LAZY_MCP_AGY_VERSION} — using legacy ${DEFAULT_MCP_TOKEN_BUDGET}-token toolbox pruning`,
+            )
+          }
+        }
+        return modern
+      })
       .finally(() => clearTimeout(timer))
     return probe
   }
@@ -302,10 +338,14 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
     })
   }
 
+  const externalPruned = pruned.filter(isExternalMcpToolName)
+  const externalNote = externalPruned.length > 0
+    ? `; externalMcpPruned=${externalPruned.length} (legacy ${maxTokens}-token mode — set mcpEagerTools or detect AGY >= ${MIN_LAZY_MCP_AGY_VERSION})`
+    : ''
   if (stage === 'enforced') {
-    logMcpDiagnostic(log, `[mcp] budget guard enforced <= ${maxTokens} tokens (metric=${metric}): ${beforeCount} -> ${current.length} tools (${beforeTokens} -> ${finalTokens} tokens, pruned ${pruned.length} non-core: ${pruned.slice(0, 8).join(', ')}${pruned.length > 8 ? ', …' : ''})`)
+    logMcpDiagnostic(log, `[mcp] budget guard enforced <= ${maxTokens} tokens (metric=${metric}): ${beforeCount} -> ${current.length} tools (${beforeTokens} -> ${finalTokens} tokens, pruned ${pruned.length} non-core: ${pruned.slice(0, 8).join(', ')}${pruned.length > 8 ? ', …' : ''}${externalNote})`)
   } else {
-    logMcpDiagnostic(log, `[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens; pruned: ${formatMcpToolNames(pruned)}`)
+    logMcpDiagnostic(log, `[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens; pruned: ${formatMcpToolNames(pruned)}${externalNote}`)
   }
   return current
 }

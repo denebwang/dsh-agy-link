@@ -16,6 +16,7 @@ import {
   abortableSleep,
   DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS,
   extractBridgeContentBlocks,
+  findReconciledLiveMcpTool,
   type BridgeImageReader,
   hostToolSchemas,
   type PtcToolsServiceView,
@@ -165,7 +166,7 @@ export async function executeBridgeToolCall(
           step,
           agent: step?.agent ?? agent,
           isPtc,
-          allows,
+          allows, reconciledLiveTool: findReconciledLiveMcpTool(step, svc, call.name),
         }))
         const result = await (step?.runInInitiator ? step.runInInitiator(invoke) : invoke())
         if (step && !Array.isArray((result as { results?: unknown } | null)?.results)) {

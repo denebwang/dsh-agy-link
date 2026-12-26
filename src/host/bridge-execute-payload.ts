@@ -42,6 +42,12 @@ export interface BridgeExecuteInput {
   isPtc: boolean
   /** Bridge allowlist / scope policy, applied to the step's admitted tools. */
   allows: (name: string) => boolean
+  /**
+   * Live external MCP definition reconciled after mid-step reconnect/mount when
+   * the captured `step.toolStep`/`step.toolSet` no longer holds its current
+   * object identity. Overlays into `toolSet` and omits the stale `toolStep`.
+   */
+  reconciledLiveTool?: { name: string; definition: unknown } | undefined
 }
 
 /**
@@ -50,7 +56,7 @@ export interface BridgeExecuteInput {
  * @returns the cross-version payload.
  */
 export function bridgeExecutePayload(input: BridgeExecuteInput): BridgeExecutePayload {
-  const { callId, name, args, signal, step, agent, isPtc, allows } = input
+  const { callId, name, args, signal, step, agent, isPtc, allows, reconciledLiveTool } = input
   return {
     calls: [{
       type: 'tool-call',
@@ -62,10 +68,18 @@ export function bridgeExecutePayload(input: BridgeExecuteInput): BridgeExecutePa
     }],
     signal,
     ...(step && { toolSet: {
-      view: (scope?: unknown) => new Map([...step.toolSet.view(scope)].filter(([toolName]) => allows(toolName))),
+      view: (scope?: unknown) => {
+        const entries = new Map([...step.toolSet.view(scope)].filter(([toolName]) => allows(toolName)))
+        if (reconciledLiveTool && (scope === undefined || scope === step.agent) && allows(reconciledLiveTool.name)) {
+          entries.set(reconciledLiveTool.name, reconciledLiveTool.definition)
+        }
+        return entries
+      },
     } }),
-    // 0.2.2 reads `toolSet`, 0.2.3 reads `toolStep`; send both (issue #260).
-    ...(step?.toolStep ? { toolStep: step.toolStep } : {}),
+    // 0.2.2 reads `toolSet`, 0.2.3 reads `toolStep`; send both (issue #260),
+    // unless a reconnected/late-mounted external MCP tool replaced the ToolDef
+    // instance that `step.toolStep` captured.
+    ...(step?.toolStep && !reconciledLiveTool ? { toolStep: step.toolStep } : {}),
     ...(agent === undefined ? {} : { agent }),
     // DSH 0.2.1 compatibility (ignored by 0.2.2+).
     callId,

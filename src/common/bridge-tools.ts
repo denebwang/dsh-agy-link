@@ -15,6 +15,17 @@ const BASIC_TOOLS = new Set([
 
 export const INTERNAL_TOOL_NAMES: ReadonlySet<string> = new Set(['agy_ask', 'agy_tool', 'agy_image'])
 
+export const MCP_RESOURCE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'list_mcp_resources',
+  'list_mcp_resource_templates',
+  'read_mcp_resource',
+])
+
+/** True for external MCP server tools (`mcp__*`) and DSH's MCP resource tools. */
+export function isExternalMcpToolName(name: string): boolean {
+  return name.startsWith('mcp__') || MCP_RESOURCE_TOOL_NAMES.has(name)
+}
+
 export function bridgeAllows(scope: Scope, allowlist: string, nativeWeb = false): (name: string) => boolean {
   const allowed = new Set(allowlist.split(',').map(s => s.trim()).filter(Boolean))
   return name => !(nativeWeb && (name === 'web_search' || name === 'web_fetch')) &&

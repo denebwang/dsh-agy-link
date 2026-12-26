@@ -2,6 +2,8 @@
 // exposes bindings through a filtered toolSet. Registry-based DSH exposes
 // run_code alone and authorizes its nested calls against the captured step.
 import type { MediaRefLike } from '../common/media-types.ts'
+import { INTERNAL_TOOL_NAMES, isExternalMcpToolName } from '../common/bridge-tools.ts'
+export { isExternalMcpToolName }
 
 export type PtcStepSchemas = Array<{ name: string; description: string; parameters: Record<string, unknown>; _meta?: Record<string, unknown> }>
 
@@ -11,9 +13,11 @@ export interface PtcStepToolSet {
 
 export interface PtcStepLike {
   agent: unknown
-  toolStep?: { declares?(entry: { name: string }): boolean }
+  toolStep?: { declarations?: readonly { name: string }[]; declares?(entry: { name: string }): boolean }
   toolSet: PtcStepToolSet
   schemas: PtcStepSchemas
+  /** Live registry tool names present at `capture()` time that this step deliberately excluded. */
+  excludedAtCapture?: ReadonlySet<string>
 }
 
 export interface PtcToolsServiceView {
@@ -43,35 +47,90 @@ function projectSchema(entry: PtcStepSchemas[number]): PtcStepSchemas[number] {
   }
 }
 
+function externalMcpAdmitter(
+  step: PtcStepLike,
+  pinned: ReadonlyMap<string, unknown>,
+  allLive: ReadonlyArray<PtcStepSchemas[number]>,
+  declares: ((entry: { name: string }) => boolean) | undefined,
+): (entry: PtcStepSchemas[number]) => boolean {
+  const admittedNames = new Set<string>(pinned.keys())
+  if (Array.isArray(step.toolStep?.declarations)) {
+    for (const entry of step.toolStep.declarations) admittedNames.add(entry.name)
+  }
+  // A step is unrestricted relative to `allLive` when it admitted at least one
+  // tool and did not exclude any live non-MCP tool visible to this agent.
+  let admittedBaseCount = 0
+  let excludedNonMcp = false
+  for (const liveEntry of allLive) {
+    const directlyAdmitted = declares
+      ? declares(liveEntry) === true
+      : pinned.get(liveEntry.name) === liveEntry
+    if (directlyAdmitted) {
+      admittedBaseCount += 1
+      continue
+    }
+    if (liveEntry.name !== 'run_code' && !INTERNAL_TOOL_NAMES.has(liveEntry.name) && !isExternalMcpToolName(liveEntry.name)) {
+      excludedNonMcp = true
+    }
+  }
+  const allowDynamic = admittedBaseCount > 0 && !excludedNonMcp
+  return (liveEntry) =>
+    isExternalMcpToolName(liveEntry.name)
+    && !step.excludedAtCapture?.has(liveEntry.name)
+    && (admittedNames.has(liveEntry.name) || allowDynamic)
+}
+
 function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServiceView['getAll']>): PtcStepSchemas {
   const pinned = step.toolSet.view(step.agent)
   const allLive = getAll(step.agent)
   const live = new Map(allLive.map(entry => [entry.name, entry]))
   const declares = step.toolStep?.declares?.bind(step.toolStep)
-  if (!declares) {
-    return step.schemas.filter(({ name }) => {
-      const entry = pinned.get(name)
-      return entry !== undefined && live.get(name) === entry
-    })
-  }
-  // DSH 0.2.3+ executes against `toolStep.declares(liveEntry)`. Honor that exact
-  // predicate so wrapper differences or a lagging `step.schemas` snapshot never
-  // drop admitted MCP/resource tools, while keeping orchestrator/step denials intact.
+  const acceptsExternalMcp = externalMcpAdmitter(step, pinned, allLive, declares)
   const seen = new Set<string>()
   const out: PtcStepSchemas = []
   for (const schema of step.schemas) {
     const liveEntry = live.get(schema.name)
-    if (liveEntry !== undefined && declares(liveEntry) === true) {
+    if (liveEntry === undefined) continue
+    const directlyAdmitted = declares
+      ? declares(liveEntry) === true
+      : pinned.get(schema.name) === liveEntry
+    if (directlyAdmitted) {
       seen.add(schema.name)
       out.push(schema)
+    } else if (acceptsExternalMcp(liveEntry)) {
+      seen.add(schema.name)
+      out.push(projectSchema(liveEntry))
     }
   }
   for (const liveEntry of allLive) {
-    if (seen.has(liveEntry.name) || declares(liveEntry) !== true) continue
-    seen.add(liveEntry.name)
-    out.push(projectSchema(liveEntry))
+    if (seen.has(liveEntry.name)) continue
+    const directlyAdmitted = declares ? declares(liveEntry) === true : false
+    if (directlyAdmitted || acceptsExternalMcp(liveEntry)) {
+      seen.add(liveEntry.name)
+      out.push(projectSchema(liveEntry))
+    }
   }
   return out
+}
+
+/**
+ * Return the live registry definition when an admitted external MCP tool was
+ * replaced on reconnect or mounted mid-step so the captured `toolStep`/`toolSet`
+ * no longer holds its current object reference.
+ */
+export function findReconciledLiveMcpTool(
+  step: PtcStepLike | undefined,
+  svc: PtcToolsServiceView | undefined,
+  name: string,
+): { name: string; definition: unknown } | undefined {
+  if (!step || !svc?.getAll || !isExternalMcpToolName(name)) return undefined
+  const liveEntry = svc.getAll(step.agent).find(entry => entry.name === name)
+  if (!liveEntry) return undefined
+  const declares = step.toolStep?.declares?.bind(step.toolStep)
+  const directlyAdmitted = declares
+    ? declares(liveEntry) === true
+    : step.toolSet.view(step.agent).get(name) === liveEntry
+  return directlyAdmitted ? undefined : { name, definition: liveEntry }
 }
 
 /** A replacement needs a new step. An intentionally filtered catalog does not. */

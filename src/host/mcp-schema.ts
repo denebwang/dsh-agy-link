@@ -5,6 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
+import { isExternalMcpToolName } from '../common/bridge-tools.ts'
 import {
   DEFAULT_EAGER_MCP_TOKEN_BUDGET as AGY_MCP_EAGER_TOKEN_BUDGET,
   DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
@@ -487,7 +488,9 @@ export function prepareMcpTools(
     budget,
   }
   try { report?.(snapshot) } catch (err) { logMcpDiagnostic(log, `[mcp] tool report callback failed: ${String(err)}`) }
-  logMcpDiagnostic(log, `[mcp] ${snapshot.mode} tool split: eager ${snapshot.eager.length} [${formatMcpToolNames(snapshot.eager)}]; lazy ${snapshot.lazy.length} [${formatMcpToolNames(snapshot.lazy)}]; pruned ${snapshot.pruned.length} [${formatMcpToolNames(snapshot.pruned)}]`)
+  const extKept = snapshot.eager.filter(isExternalMcpToolName).length + snapshot.lazy.filter(isExternalMcpToolName).length
+  const extPruned = snapshot.pruned.filter(isExternalMcpToolName).length
+  logMcpDiagnostic(log, `[mcp] ${snapshot.mode} tool split: eager ${snapshot.eager.length} [${formatMcpToolNames(snapshot.eager)}]; lazy ${snapshot.lazy.length} [${formatMcpToolNames(snapshot.lazy)}]; pruned ${snapshot.pruned.length} [${formatMcpToolNames(snapshot.pruned)}]; extMcp=${extKept}${extPruned > 0 ? ` (pruned ${extPruned})` : ''}`)
   return prepared
 }
 

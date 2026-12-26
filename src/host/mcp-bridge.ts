@@ -178,7 +178,7 @@ async function respondWithTools(
     const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : hostToolSchemas(svc, sessionAgent))
     const definitions = step?.toolSet.view(step.agent)
     const schemas = projectMcpAskSchemas(baseSchemas.map(schema => withToolMetadata(schema,
-      definitions ? definitions.get(schema.name) : svc.get?.(schema.name, sessionAgent),
+      svc.get?.(schema.name, step ? step.agent : sessionAgent) ?? definitions?.get(schema.name),
     )), canDirectAsk(opts), !noStep)
     const policy = { mcpBridgeScope: opts.scope?.() ?? 'all', mcpToolAllowlist: opts.allowlist(), mcpNativeWeb: opts.nativeWeb?.() }
     return projectStepTools(policy, serverKey, step ? schemas : schemas.filter(t => t.name !== 'run_code')).map(({ name, tool }) => ({
@@ -210,7 +210,7 @@ async function respondWithTools(
   try {
     const tokenBudget = lazyMcpTools ? AGY_MCP_EAGER_TOKEN_BUDGET : AGY_MCP_SAFE_TOKEN_BUDGET
     const eagerTools = [...parseMcpEagerTools(opts.eagerTools?.())]
-    tools = prepareMcpTools(rawTools, tokenBudget, opts.alwaysLoadMaxBytes?.() ?? 0, log, lazyMcpTools, eagerTools, publishReport)
+    tools = prepareMcpTools(rawTools, tokenBudget, opts.alwaysLoadMaxBytes?.() ?? 0, log, lazyMcpTools, eagerTools, noStep ? undefined : publishReport)
   } catch (err) {
     const budget = err as { code?: string; tokens?: number; limit?: number; tools?: number }
     if (budget?.code !== 'AGY_MCP_BUDGET_EXCEEDED') throw err

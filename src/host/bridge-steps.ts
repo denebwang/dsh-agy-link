@@ -32,6 +32,8 @@ interface AssemblyStep {
    * `capture()` always fills it.
    */
   admittedNames?: readonly string[]
+  /** Live registry tool names visible to `agent` at capture time but excluded by this step. */
+  excludedAtCapture?: ReadonlySet<string>
 }
 export interface BridgeStep extends AssemblyStep {
   /** Assembly lifetime across agy_tool cuts. The execution signal is step-local. */
@@ -219,7 +221,7 @@ export class BridgeSteps {
     return owner.token
   }
 
-  capture(context: Partial<AssemblyStep>, onChange?: (route?: string) => void): void {
+  capture(context: Partial<AssemblyStep>, onChange?: (route?: string) => void, svc?: PtcToolsServiceView): void {
     const { agent, signal } = context
     const tools = stepToolsOf(context)
     if (agent && signal && tools) {
@@ -229,7 +231,20 @@ export class BridgeSteps {
         this.revoke(previous.token)
         onChange?.(previous.token)
       }
-      this.assemblies.set(agent, { agent, signal, ...tools })
+      let excludedAtCapture: ReadonlySet<string> | undefined
+      if (svc?.getAll) {
+        try {
+          const admitted = new Set(tools.admittedNames)
+          const excluded = new Set<string>()
+          for (const entry of svc.getAll(agent)) {
+            if (!admitted.has(entry.name)) excluded.add(entry.name)
+          }
+          if (excluded.size > 0) excludedAtCapture = excluded
+        } catch {
+          excludedAtCapture = undefined
+        }
+      }
+      this.assemblies.set(agent, { agent, signal, ...tools, ...(excludedAtCapture ? { excludedAtCapture } : {}) })
     }
   }
 
@@ -395,7 +410,7 @@ export function observeBridgeAssemblies(
   const events = ctx as unknown as { on(event: 'system-prompt/assemble',
     fn: (presentation: unknown, context: Partial<AssemblyStep>, next: () => Promise<unknown>) => Promise<unknown>): void }
   events.on('system-prompt/assemble', async (_presentation, context, next) => {
-    if (enabled()) steps.capture(context, onChange)
+    if (enabled()) steps.capture(context, onChange, ctx.get('tools') as PtcToolsServiceView | undefined)
     return next()
   })
 }
