@@ -1,3 +1,4 @@
+import { sourceKindRulesOf, type SourceKindRules } from '../common/source-kinds.ts'
 import { projectStepTools } from '../common/bridge-tools.ts'
 import { formatDeniedNativeToolsNotice, resolveDeniedNativeToolNames } from '../common/native-tool-policy.ts'
 import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
@@ -30,6 +31,7 @@ import {
   WORKSPACE_DIRS_SNAPSHOT_KEY,
   workspaceDirsContextText,
 } from './workspace-dirs.ts'
+import { discoverAgyNativeSkillNames } from './workspace-skills.ts'
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
 import type { PurposePolicy } from './purpose-policy.ts'
 import { currentTurnHumanMessages } from './prompt-identity.ts'
@@ -85,6 +87,15 @@ const AGY_BUILTIN_TOOLS = new Set([
   'manage_task', 'update_steps', 'update_focus', 'search_web', 'read_url_content', 'generate_image',
 ])
 
+function toolHints({ ctx: { isAux }, cfg, routingTools, options }: PromptPlanInput): string {
+  const denied = resolveDeniedNativeToolNames({
+    isAux, mcpBridge: cfg.mcpBridge, mcpBridgeScope: cfg.mcpBridgeScope,
+    dshToolsOnly: cfg.mcpDshToolsOnly, stepTools: routingTools ?? options.tools,
+  })
+  const native = denied.length ? `${formatDeniedNativeToolsNotice(denied, cfg.mcpDshToolsOnly)}\n\n` : ''
+  return native + (!cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : '')
+}
+
 function bridgeRouting({ bridgeServer: server, routingTools, cfg, options, ctx }: PromptPlanInput) {
   const exposed = projectStepTools(cfg, server, options.tools ?? [], {
     transport: options.agyTransport ?? cfg.transport, lease: routingTools, aux: ctx.isAux,
@@ -96,22 +107,27 @@ function bridgeRouting({ bridgeServer: server, routingTools, cfg, options, ctx }
   const listed = names.length <= 640 ? names : 'the operations listed by this server'
   const scope = cfg.mcpBridgeScope === 'all' && !cfg.mcpNativeWeb && !cfg.mcpToolAllowlist.trim() ? ' in workspace and DSH tasks' : ''
   let hint = `Only for ${listed}${scope} always use MCP server ${server} with its advertised tool names and schemas.`
-  if (cfg.mcpBridgeScope === 'host-only') hint += ' Use native AGY workspace readers where permitted.'
+  if (cfg.mcpBridgeScope === 'host-only') hint += ' Use native AGY workspace file, image, and terminal tools where permitted.'
   if (cfg.mcpNativeWeb) hint += ' Use native AGY web search and fetch where permitted.'
   hint += ' Respect plan limits. Report missing tools or denials. Never bypass restrictions or read MCP config files.'
   if (colliding.length) {
     const labels = colliding.map(({ tool, name }) => tool.name === name ? name : `${tool.name} (MCP name ${name})`)
     hint += ` For workspace operations with ${labels.join(', ')}, you MUST use MCP server ${server}. Never call AGY's same-named built-in tools for these operations.`
   }
-  hint += ' Only for exact context-transfer or media files staged by the adapter, use AGY built-in read_file/view_file as indicated, never DSH MCP. Do not browse adjacent files.'
+  hint += cfg.mcpBridgeScope === 'host-only'
+    ? ' For context-transfer or media files staged by the adapter, use AGY built-in read_file/view_file only on the exact indicated paths, never DSH MCP. Do not browse adjacent files.'
+    : ' Only for exact context-transfer or media files staged by the adapter, use AGY built-in read_file/view_file as indicated, never DSH MCP. Do not browse adjacent files.'
   return { hint: hint + '\n\n', skill: exposed.some(({ tool }) => tool.name === 'skill') }
 }
 
 type DigestMode = 'none' | 'first' | 'foreign'
 
 /** Index of the last assistant message plus the user/tool messages after it. */
-function trailingSpanOf(messages: readonly Message[]): { lastAssistantIdx: number; trailingUser: Message[] } {
-  const lastAssistantIdx = lastHistoryIndex(messages)
+function trailingSpanOf(
+  messages: readonly Message[],
+  rules?: SourceKindRules,
+): { lastAssistantIdx: number; trailingUser: Message[] } {
+  const lastAssistantIdx = lastHistoryIndex(messages, rules)
   // Include tool-role messages (dsh-llm 0.1.7+) in the trailing span. A
   // post-tool hop's trailing run is otherwise empty and the call is dispatched
   // with no task at all (issue #34).
@@ -177,7 +193,8 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const { options, cfg, ctx, policy, account, activeModel, deps } = input
   const { isAux, isTranslateSession, translateSession, sessionKey, isImage, workspaceRoot, neutralAuxWorkspace } = ctx
   const messages = options.messages
-  const { lastAssistantIdx, trailingUser } = trailingSpanOf(messages)
+  const sourceRules = sourceKindRulesOf(cfg)
+  const { lastAssistantIdx, trailingUser } = trailingSpanOf(messages, sourceRules)
   const bindingKey = isTranslateSession && sessionKey !== '' ? `${sessionKey}#tsl` : sessionKey
   let persistBinding = policy.persistBinding(isTranslateSession)
   const sessionAccountKey = account ? `${bindingKey}:${account.id}` : bindingKey
@@ -197,7 +214,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const branch = buildBranchPrompt({
     options, cfg, ctx, translateSession, isTranslateSession, isImage, binding, lastAssistantIdx, messages,
   })
-  const catalogTail = trailingUser.some(isSkillCatalog) && trailingUser.every(isSyntheticHarnessMessage)
+  const catalogTail = trailingUser.some(isSkillCatalog) && trailingUser.every((m) => isSyntheticHarnessMessage(m, sourceRules))
   if (catalogTail && !isImage && !isAux && deps.getActiveRun(sessionKey)?.isSettled !== false) {
     throw new LlmError('request carries no user text or images to forward to agy', Err.AGY_ERROR)
   }
@@ -235,10 +252,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     throw new LlmError(isAux ? 'request carries no user text to forward to agy' : 'request carries no user text or images to forward to agy', Err.AGY_ERROR)
   }
   const bridge = bridgeRouting(input)
-  const deniedNative = resolveDeniedNativeToolNames({ isAux, mcpBridge: cfg.mcpBridge, mcpBridgeScope: cfg.mcpBridgeScope, dshToolsOnly: cfg.mcpDshToolsOnly, stepTools: input.routingTools ?? options.tools })
-  const nativeToolHint = deniedNative.length > 0 ? `${formatDeniedNativeToolsNotice(deniedNative, cfg.mcpDshToolsOnly)}\n\n` : ''
-  const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
-  const routing = (bridge?.hint ?? '') + nativeToolHint + subagentHint
+  const routing = (bridge?.hint ?? '') + toolHints(input)
   // A host-declared auxiliary purpose (issue #262) gets its system slot only
   // when it explicitly supplied one: dsh-timeline's level-0 report forbids
   // tools and must not inherit the main prompt, while its level-1+ summaries
@@ -251,9 +265,10 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   // An explicit empty system prevents fallback to system messages in catalog-only mode.
   const skillCatalog = !isAux && bridge?.skill ? messages.findLast(isSkillCatalog) : undefined
   const extraWorkspaceDirs = resolveExtraWorkspaceDirs(ctx, cfg, messages)
+  const nativeSkillNames = skillCatalog && !neutralAuxWorkspace ? discoverAgyNativeSkillNames([workspaceRoot, ...extraWorkspaceDirs]) : undefined
   const workspaceSnapshot = workspaceDirsDeltaText(isAux, forward, extraWorkspaceDirs, bindingForDelta)
   const makeDelta = (previous?: SessionBinding) => systemDelta(
-    forward ? options.system : '', messages, cfg.cloakSystemPrompt, forward && !isAux, previous, skillCatalog, workspaceSnapshot,
+    forward ? options.system : '', messages, cfg.cloakSystemPrompt, forward && !isAux, previous, skillCatalog, workspaceSnapshot, nativeSkillNames,
   )
   const delta = forward || skillCatalog || workspaceSnapshot !== undefined ? makeDelta(bindingForDelta) : undefined
   const maxBytes = promptBudgetBytes(cfg)
@@ -262,7 +277,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     delta.nextPrefixFilesExpireAt = prefixExpired ? undefined : bindingForDelta?.prefixFilesExpireAt
     const refreshDelta = prefixExpired ? makeDelta() : undefined
     const slashBytes = leadingSlash ? utf8Bytes(leadingSlash.commandLine) + 2 : 0
-    const latest = utf8Bytes(prompt) + slashBytes + utf8Bytes(routing) > maxBytes ? latestUserTaskText(messages) : undefined
+    const latest = utf8Bytes(prompt) + slashBytes + utf8Bytes(routing) > maxBytes ? latestUserTaskText(messages, sourceRules) : undefined
     const delivered = await deliverSystemPrompt(delta, prompt, routing, sessionKey, stagedDirs, slashBytes, maxBytes, latest, refreshDelta)
     prompt = delivered.prompt
     delta.nextSnapshotHashes = delivered.nextSnapshotHashes
@@ -335,7 +350,7 @@ function buildBranchPrompt(input: BranchPromptInput): { prompt: string; digest: 
     return { prompt: buildCompactionPrompt(messages, cfg.compactionMaxChars, promptBudgetBytes(cfg)), digest: 'none' }
   }
 
-  return { prompt: buildChatPromptText({ binding, lastAssistantIdx, messages, isAux: ctx.isAux }), digest: binding === undefined ? (lastAssistantIdx >= 0 ? 'first' : 'none') : 'foreign' }
+  return { prompt: buildChatPromptText({ binding, lastAssistantIdx, messages, isAux: ctx.isAux, sourceRules: sourceKindRulesOf(cfg) }), digest: binding === undefined ? (lastAssistantIdx >= 0 ? 'first' : 'none') : 'foreign' }
 }
 
 interface ChatPromptInput {
@@ -343,6 +358,7 @@ interface ChatPromptInput {
   lastAssistantIdx: number
   messages: readonly Message[]
   isAux: boolean
+  sourceRules?: SourceKindRules
 }
 
 /**
@@ -357,7 +373,7 @@ interface ChatPromptInput {
  * watermark so an aborted/interrupted prior message is not dragged in.
  */
 function buildChatPromptText(input: ChatPromptInput): string {
-  const { binding, lastAssistantIdx, messages, isAux } = input
+  const { binding, lastAssistantIdx, messages, isAux, sourceRules } = input
   const trailingStart = binding !== undefined
     ? Math.max(Math.min(binding.lastMessageCount, messages.length), lastAssistantIdx + 1)
     : lastAssistantIdx + 1
@@ -365,7 +381,7 @@ function buildChatPromptText(input: ChatPromptInput): string {
   const effectiveTrailingUser = messages.slice(trailingStart).filter((m) => {
     const role = (m as { role?: string }).role
     if (role !== 'user' && role !== 'tool') return false
-    if (isSyntheticHarnessMessage(m)) return false
+    if (isSyntheticHarnessMessage(m, sourceRules)) return false
     return true
   })
 
@@ -375,10 +391,10 @@ function buildChatPromptText(input: ChatPromptInput): string {
   // `trailingStart` (separated by mid-turn tool steps or an interim watermark,
   // and NOT stopped/interrupted), keep all of them together so steering never
   // drops earlier questions in the turn while leaving aux/linear prompts intact.
-  const turnTexts = !isAux && binding?.interrupted !== true && hasTurnHumanBefore(messages, trailingStart)
-    ? currentTurnHumanMessages(messages, 0).map(textOf).filter((t) => t.trim() !== '')
+  const turnTexts = !isAux && binding?.interrupted !== true && hasTurnHumanBefore(messages, trailingStart, sourceRules)
+    ? currentTurnHumanMessages(messages, 0, sourceRules).map(textOf).filter((t) => t.trim() !== '')
     : []
-  const latestTask = latestUserTaskText(messages) || latestUserMessageAny(messages)
+  const latestTask = latestUserTaskText(messages, sourceRules) || latestUserMessageAny(messages)
   const taskText = turnTexts.length >= 2
     ? formatMultiMessageTurnTask(turnTexts)
     : latestTask
@@ -426,9 +442,13 @@ function buildChatPromptText(input: ChatPromptInput): string {
   return prompt
 }
 
-function hasTurnHumanBefore(messages: readonly Message[], trailingStart: number): boolean {
+function hasTurnHumanBefore(
+  messages: readonly Message[],
+  trailingStart: number,
+  rules?: SourceKindRules,
+): boolean {
   if (trailingStart <= 0) return false
-  const turnMsgs = currentTurnHumanMessages(messages, 0)
+  const turnMsgs = currentTurnHumanMessages(messages, 0, rules)
   if (turnMsgs.length < 2) return false
   const firstIdx = messages.indexOf(turnMsgs[0]!)
   return firstIdx >= 0 && firstIdx < trailingStart
@@ -481,10 +501,12 @@ async function applyContextDigest(input: DigestInput): Promise<{
         })
       : { attachmentsByMessage: new Map(), stagedDir: null, stagedIds: [] }
     if (hist.stagedDir !== null && !stagedDirs.includes(hist.stagedDir)) stagedDirs.push(hist.stagedDir)
+    const sourceRules = sourceKindRulesOf(cfg)
     const digest = buildDigest(messages.slice(0, lastAssistantIdx + 1), 0, cfg.contextTransferMaxChars, {
       maxBytes: cfg.contextTransferFileMaxBytes,
       maxLineBytes: 40_000,
       includeTaskLine: false,
+      ...(sourceRules ? { sourceRules } : {}),
       ...(hist.attachmentsByMessage.size > 0 ? { attachmentsByMessage: hist.attachmentsByMessage } : {}),
     })
     const liveWrapped = wrapLiveRequest(prompt)
@@ -525,10 +547,12 @@ async function applyContextDigest(input: DigestInput): Promise<{
       : { attachmentsByMessage: new Map(), stagedDir: null, stagedIds: [] }
     if (hist.stagedDir !== null && !stagedDirs.includes(hist.stagedDir)) stagedDirs.push(hist.stagedDir)
     stagedIds = hist.stagedIds
+    const sourceRules = sourceKindRulesOf(cfg)
     const foreignDigest = buildDigest(span, 0, cfg.contextTransferMaxChars, {
       maxBytes: cfg.contextTransferFileMaxBytes,
       maxLineBytes: 40_000,
       includeTaskLine: false,
+      ...(sourceRules ? { sourceRules } : {}),
       ...(hist.attachmentsByMessage.size > 0 ? { attachmentsByMessage: hist.attachmentsByMessage } : {}),
     })
     if (foreignDigest !== '') {

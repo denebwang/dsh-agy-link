@@ -15,12 +15,14 @@
 // as before; thinking-only turns stay token-annotated because agy print
 // mode never streams the thoughts themselves.
 import type { LlmFailure, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { appendCapped, StreamHistory } from '../../common/stream-cap.ts'
 import { isAgyFailureBanner, isAgyQuotaBannerLine, isNonConsumableResultError, type AgyEvent, type RawUsage } from '../../common/types.ts'
 import { type CompactionNotice, renderCompactionMarker } from '../../common/compaction.ts'
 import { buildGoalCompleteToolCallBlock, buildPlanExitToolCallBlock, type GoalContext, type HostToolSupport } from '../../host/dsh-goal.ts'
 import { askSynthesisChunks, trailingAskQuestions, type AskStepLike } from '../../host/dsh-ask.ts'
 import { composeThinkingText } from './thoughts.ts'
-import { splitPendingEmbedFragment, splitPendingMarkdownLink, splitPendingWarn, stripQuotaBannerLines, suffixDelta } from './text.ts'
+import { sanitizeStreamedUrls, splitPendingEmbedFragment, splitPendingMarkdownLink, splitPendingWarn, stripQuotaBannerLines, suffixDelta } from './text.ts'
+import { clearPendingFragments, StreamUrlBreakerPool, type PendingFragmentState } from './stream-url-circuit-breaker.ts'
 import { formatAssistantText } from './text-format.ts'
 import { buildToolCallBlock } from './tool-block.ts'
 import { usageFromRaw } from './usage.ts'
@@ -100,8 +102,8 @@ export interface EventMapperOptions {
 export class EventMapper {
   private blockIdx = 0
   private openType: 'text' | 'reasoning' | null = null
-  private openAcc = ''
-  private readonly emittedByKey = new Map<string, string>()
+  private openAcc = { text: '', truncated: false }
+  private readonly emittedByKey = new Map<string, StreamHistory>()
   private readonly announcedTools = new Set<string>()
   private readonly thinkingAnnounced = new Set<string>()
   /**
@@ -117,13 +119,10 @@ export class EventMapper {
   private bannerOnlyThinkingEmitted = false
   private sawTextStep: boolean
   private finished = false
-  private totalTextOutput = ''
-  private pendingEmbedFrag = ''
-  // Issue #202: an unterminated `[label](file:///…)` tail, held so the
-  // file:// → / rewrite sees a complete link instead of half of one.
-  private pendingLinkFrag = ''
-  private pendingWarnFrag = ''
-  private pendingLeadingWs = ''
+  private totalTextOutput = { text: '', truncated: false }
+  // `link` holds an unterminated `[label](file:///…)` tail across chunks (issue #202).
+  private readonly pending: PendingFragmentState = { warn: '', embed: '', link: '', leadingWs: '' }
+  private readonly urlBreakers = new StreamUrlBreakerPool()
   private readonly toolCallStates = new Map<string, ToolCallState>()
   private emittedCompactionNotice = false
   /** The span's last tool step: a trailing `ask_question` becomes the host's question card. */
@@ -147,12 +146,12 @@ export class EventMapper {
   }
 
   private *flushPendingWarn(dropQuotaBanner = true): Generator<StreamChunk> {
-    if (this.pendingWarnFrag === '') return
-    const raw = this.pendingWarnFrag
-    this.pendingWarnFrag = ''
+    if (this.pending.warn === '') return
+    const raw = this.pending.warn
+    this.pending.warn = ''
     if (dropQuotaBanner && (isAgyQuotaBannerLine(raw) || isAgyFailureBanner(raw))) return
-    const text = this.pendingLeadingWs + raw
-    this.pendingLeadingWs = ''
+    const text = this.pending.leadingWs + raw
+    this.pending.leadingWs = ''
     this.sawTextStep = true
     yield* this.ensureBlock('text')
     const d = this.appendDelta(formatAssistantText(text, this.opts.mediaBaseUrl))
@@ -161,18 +160,62 @@ export class EventMapper {
 
   private *flushPendingEmbed(): Generator<StreamChunk> {
     yield* this.flushPendingWarn(true)
-    for (const tail of [this.pendingLinkFrag, this.pendingEmbedFrag]) {
+    const breakerTail = this.urlBreakers.flushActive(); this.urlBreakers.clear()
+    for (const tail of [this.pending.link + breakerTail, this.pending.embed]) {
       if (tail === '') continue
-      const text = this.pendingLeadingWs + tail
-      this.pendingLeadingWs = ''
+      const text = this.pending.leadingWs + tail
+      this.pending.leadingWs = ''
       this.sawTextStep = true
       yield* this.ensureBlock('text')
       const d = this.appendDelta(formatAssistantText(text, this.opts.mediaBaseUrl))
       if (d) yield d
     }
-    this.pendingLinkFrag = ''
-    this.pendingEmbedFrag = ''
-    this.pendingLeadingWs = ''
+    clearPendingFragments(this.pending)
+  }
+
+  private *resetForSnapshot(stepKey: string): Generator<StreamChunk> {
+    if (this.urlBreakers.activeStepKey !== null && this.urlBreakers.activeStepKey !== stepKey) yield* this.flushPendingEmbed()
+    else { clearPendingFragments(this.pending); this.urlBreakers.drop(stepKey) }
+  }
+
+  private stepDelta(key: string, text: string, fragment = false): string {
+    const prev = this.emittedByKey.get(key)
+    const delta = fragment || !prev ? text : prev.delta(text, suffixDelta)
+    const history = fragment && prev ? prev : new StreamHistory()
+    history.append(text)
+    this.emittedByKey.set(key, history)
+    return delta
+  }
+
+  private *emitStepText(stepKey: string, text: string, fragment: boolean, atSpanTextStart: boolean): Generator<StreamChunk> {
+    let d: StreamChunk | null = null
+    if (fragment) {
+      const warnSplit = splitPendingWarn(this.pending.warn + text); this.pending.warn = warnSplit.pending
+      const stripped = stripQuotaBannerLines(warnSplit.ready)
+      if (stripped !== '' || this.pending.embed !== '') {
+        const embedSplit = splitPendingEmbedFragment(this.pending.embed + stripped); this.pending.embed = embedSplit.pending
+        const linkSplit = splitPendingMarkdownLink(this.pending.link + this.urlBreakers.feed(stepKey, embedSplit.ready)); this.pending.link = linkSplit.pending
+        if (linkSplit.ready !== '') {
+          if (atSpanTextStart && linkSplit.ready.trim() === '') {
+            if (this.pending.leadingWs.length < 256) this.pending.leadingWs += linkSplit.ready
+          } else {
+            const rawText = this.pending.leadingWs + linkSplit.ready; this.pending.leadingWs = ''
+            this.sawTextStep = true; yield* this.ensureBlock('text')
+            const processed = formatAssistantText(rawText, this.opts.mediaBaseUrl)
+            d = this.appendDelta(this.stepDelta(stepKey, processed, true))
+          }
+        }
+      }
+    } else {
+      yield* this.resetForSnapshot(stepKey)
+      const cleaned = stripQuotaBannerLines(sanitizeStreamedUrls(text))
+      if (cleaned !== '' && !(atSpanTextStart && cleaned.trim() === '')) {
+        this.sawTextStep = true; yield* this.ensureBlock('text')
+        const processed = formatAssistantText(cleaned, this.opts.mediaBaseUrl)
+        d = this.appendDelta(this.stepDelta(stepKey, processed))
+      }
+    }
+    if (d) yield d
   }
 
   private *ensureBlock(type: 'text' | 'reasoning'): Generator<StreamChunk> {
@@ -183,7 +226,6 @@ export class EventMapper {
     const close = this.closeOpen()
     if (close) yield close
     this.openType = type
-    this.openAcc = ''
     yield { type: 'block-start', index: this.blockIdx, blockType: type }
   }
 
@@ -191,19 +233,20 @@ export class EventMapper {
     if (this.openType === null) return null
     const block =
       this.openType === 'text'
-        ? { type: 'text' as const, text: this.openAcc }
-        : { type: 'reasoning' as const, text: this.openAcc }
+        ? { type: 'text' as const, text: this.openAcc.text }
+        : { type: 'reasoning' as const, text: this.openAcc.text }
     const chunk: StreamChunk = { type: 'block-end', index: this.blockIdx, block: block }
     this.blockIdx++
     this.openType = null
-    this.openAcc = ''
+    this.openAcc = { text: '', truncated: false }
     return chunk
   }
 
   private appendDelta(delta: string): StreamChunk | null {
     if (delta === '') return null
-    this.openAcc += delta
-    if (this.openType === 'text') this.totalTextOutput += delta
+    this.openAcc = appendCapped(this.openAcc.text, delta, this.openAcc.truncated)
+    const total = this.totalTextOutput
+    if (this.openType === 'text') this.totalTextOutput = appendCapped(total.text, delta, total.truncated)
     return this.openType === 'text'
       ? { type: 'text-delta', index: this.blockIdx, text: delta }
       : { type: 'reasoning-delta', index: this.blockIdx, text: delta }
@@ -281,7 +324,7 @@ export class EventMapper {
       if (ev.usage) this.opts.usage?.noteStepUsage(ev.usage, ev.stepKey)
       if (ev.stepKind === 'text') {
         const thoughtTokens = ev.usage?.thinking_tokens ?? 0
-        const stepTextEmitted = (this.emittedByKey.get(ev.stepKey) ?? '') !== ''
+        const stepTextEmitted = !!this.emittedByKey.get(ev.stepKey)?.length
         const dbThought = this.opts.resolvedThoughts?.get(absIndex)
         const hasRealThought = dbThought !== undefined && dbThought.trim() !== ''
 
@@ -314,48 +357,8 @@ export class EventMapper {
           this.bannerOnlyShown.add(ev.stepKey)
           yield* this.emitThinking(ev.stepKey, absIndex, thoughtTokens, true)
         }
-        let d: StreamChunk | null = null
-        const atSpanTextStart = this.openType !== 'text' && this.totalTextOutput === ''
-        if (ev.fragment === true) {
-          // Sequential fragment (text_delta): hold incomplete `⚠` quota banners
-          // and `<agent-embed>` tags across chunk boundaries.
-          const warnSplit = splitPendingWarn(this.pendingWarnFrag + ev.text)
-          this.pendingWarnFrag = warnSplit.pending
-          const stripped = stripQuotaBannerLines(warnSplit.ready)
-          if (stripped !== '' || this.pendingEmbedFrag !== '') {
-            const embedSplit = splitPendingEmbedFragment(this.pendingEmbedFrag + stripped)
-            this.pendingEmbedFrag = embedSplit.pending
-            const linkSplit = splitPendingMarkdownLink(this.pendingLinkFrag + embedSplit.ready)
-            this.pendingLinkFrag = linkSplit.pending
-            if (linkSplit.ready !== '') {
-              if (atSpanTextStart && linkSplit.ready.trim() === '') {
-                if (this.pendingLeadingWs.length < 256) this.pendingLeadingWs += linkSplit.ready
-              } else {
-                const rawText = this.pendingLeadingWs + linkSplit.ready
-                this.pendingLeadingWs = ''
-                this.sawTextStep = true
-                yield* this.ensureBlock('text')
-                const processedText = formatAssistantText(rawText, this.opts.mediaBaseUrl)
-                const acc = (this.emittedByKey.get(ev.stepKey) ?? '') + processedText
-                this.emittedByKey.set(ev.stepKey, acc)
-                d = this.appendDelta(processedText)
-              }
-            }
-          }
-        } else {
-          // Cumulative snapshot: emit only the grown suffix (without agy quota banners).
-          const cleaned = stripQuotaBannerLines(ev.text)
-          if (cleaned !== '' && !(atSpanTextStart && cleaned.trim() === '')) {
-            this.sawTextStep = true
-            yield* this.ensureBlock('text')
-            const processedText = formatAssistantText(cleaned, this.opts.mediaBaseUrl)
-            const prev = this.emittedByKey.get(ev.stepKey) ?? ''
-            const delta = suffixDelta(prev, processedText)
-            this.emittedByKey.set(ev.stepKey, processedText)
-            d = this.appendDelta(delta)
-          }
-        }
-        if (d) yield d
+        const atSpanTextStart = this.openType !== 'text' && this.totalTextOutput.text === ''
+        yield* this.emitStepText(ev.stepKey, ev.text, ev.fragment === true, atSpanTextStart)
         if (deferred) {
           // This DONE closed the step's text: the chip lands after the
           // complete sentence, never between two of its fragments.
@@ -373,30 +376,20 @@ export class EventMapper {
         yield* this.ensureBlock('reasoning')
         if (ev.stepKind === 'thinking') {
           const dbThought = this.opts.resolvedThoughts?.get(absIndex)
-          if (dbThought && dbThought.trim() !== '') {
-            const prev = this.emittedByKey.get(ev.stepKey) ?? ''
-            const delta = suffixDelta(prev, dbThought)
-            this.emittedByKey.set(ev.stepKey, dbThought)
-            const d = this.appendDelta(delta)
-            if (d) yield d
-          } else {
-            const prev = this.emittedByKey.get(ev.stepKey) ?? ''
-            // ACP thought chunks are deltas; snapshots still use suffixDelta (issue #322).
-            const delta = ev.fragment === true ? ev.text : suffixDelta(prev, ev.text)
-            this.emittedByKey.set(ev.stepKey, ev.fragment === true ? prev + ev.text : ev.text)
-            const d = this.appendDelta(delta)
-            if (d) yield d
-          }
+          // ACP thought chunks are deltas; DB thoughts are always snapshots (#322).
+          const delta = dbThought && dbThought.trim() !== ''
+            ? this.stepDelta(ev.stepKey, dbThought)
+            : this.stepDelta(ev.stepKey, ev.text, ev.fragment)
+          const d = this.appendDelta(delta)
+          if (d) yield d
         } else {
           // agy re-delivers subagent progress as cumulative snapshots of the
           // same step; emitting the banner + full text on every update used to
           // duplicate the whole transcript. Track the step's accumulated text
           // and emit only the grown suffix (same contract as the thinking
           // branch), with the banner on the first emission only.
-          const prev = this.emittedByKey.get(ev.stepKey) ?? ''
-          const deltaText = suffixDelta(prev, ev.text)
-          this.emittedByKey.set(ev.stepKey, ev.text)
-          const banner = prev === '' && !ev.text.startsWith('[') ? '[agy subagent] ' : ''
+          const banner = !this.emittedByKey.get(ev.stepKey)?.length && !ev.text.startsWith('[') ? '[agy subagent] ' : ''
+          const deltaText = this.stepDelta(ev.stepKey, ev.text)
           const d = this.appendDelta(banner + deltaText)
           if (d) yield d
         }
@@ -477,7 +470,7 @@ export class EventMapper {
       // tool timed out mid-run or network closed after generation). Keep the answer,
       // surface the error as a reasoning annotation, and finish normally.
       if (ev.response === '') return
-      const respText = formatAssistantText(ev.response, this.opts.mediaBaseUrl)
+      const respText = formatAssistantText(sanitizeStreamedUrls(ev.response), this.opts.mediaBaseUrl)
       if (!this.sawTextStep) {
         yield* this.ensureBlock('text')
         const d = this.appendDelta(respText)
@@ -490,7 +483,7 @@ export class EventMapper {
       }
     } else if (!this.sawTextStep && ev.response !== '') {
       yield* this.ensureBlock('text')
-      const d = this.appendDelta(formatAssistantText(ev.response, this.opts.mediaBaseUrl))
+      const d = this.appendDelta(formatAssistantText(sanitizeStreamedUrls(ev.response), this.opts.mediaBaseUrl))
       if (d) yield d
     }
     const close = this.closeOpen()
@@ -532,8 +525,8 @@ export class EventMapper {
     }
 
     // If running in DSH plan mode and DSH provided the exit_plan_mode tool:
-    if (this.opts.supportsPlanExit && this.totalTextOutput.trim() !== '') {
-      for (const ch of buildPlanExitToolCallBlock(this.totalTextOutput, this.blockIdx, this.opts.supportsPlanExit === 'run_code' ? 'run_code' : 'direct')) yield ch
+    if (this.opts.supportsPlanExit && this.totalTextOutput.text.trim() !== '') {
+      for (const ch of buildPlanExitToolCallBlock(this.totalTextOutput.text, this.blockIdx, this.opts.supportsPlanExit === 'run_code' ? 'run_code' : 'direct')) yield ch
       this.blockIdx++
       yield {
         type: 'finish',

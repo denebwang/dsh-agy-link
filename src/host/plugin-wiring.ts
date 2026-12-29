@@ -439,6 +439,9 @@ export function mountMcpBridgeController(
           eagerTools: () => getConfig().mcpEagerTools,
           lazyMcpTools: createLazyMcpCapability({ version: () => services.status.version, resolveVersion: services.resolveVersion, log }),
           resolveStep: (token) => services.bridgeSteps.resolveDispatch(token),
+          onToolResultMeta: ({ sessionId, dshName, meta }) => {
+            if (sessionId !== '') adapter.activeRun(sessionId)?.recordBridgedToolMeta(dshName, meta)
+          },
           ...mcpBridgeUserQuestionsOpts(ctx, { getConfig, resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id) }),
           log,
         })

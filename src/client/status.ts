@@ -71,6 +71,8 @@ export interface StatusPayload {
 	backgroundWakeup?: boolean;
 	mcpBridge?: boolean;
 	mcpBridgeScope?: 'all' | 'host-only';
+	mcpConfigScope?: 'global' | 'workspace' | 'both' | 'acp';
+	mcpUseHostToolPolicy?: boolean;
 	mcpNativeWeb?: boolean;
 	mcpDshToolsOnly?: boolean;
 	mcpSchemaDoctor?: boolean;

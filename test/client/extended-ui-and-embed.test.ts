@@ -316,7 +316,7 @@ test('toolview thumbnails open right sidebar and local media images trigger nati
     const previewBox = box.querySelector('.agy-tv-img-preview-box') as HTMLElement
     assert.ok(previewBox)
     previewBox.click()
-    assert.deepEqual(opened, ['dsh-resource://file/session/sess-m1/fox.png'])
+    assert.deepEqual(opened, ['dsh-resource://file/session/sess-m1//tmp/fox.png'])
     assert.equal(w.document.querySelector('.agy-lightbox-backdrop'), null)
 
     const imgEl = previewBox.querySelector('img') as HTMLImageElement
@@ -332,7 +332,7 @@ test('toolview thumbnails open right sidebar and local media images trigger nati
     await testUtils.act(async () => { root.render(createElement(CardBody as never, { model: browserModel })) })
     const shotBox = box.querySelector('.agy-tv-img-preview-box') as HTMLElement
     shotBox.click()
-    assert.equal(opened.at(-1), 'dsh-resource://file/session/sess-m1/shot.png')
+    assert.equal(opened.at(-1), 'dsh-resource://file/session/sess-m1//tmp/shot.png')
     await testUtils.act(async () => { root.unmount() })
   } finally {
     disposeEnhancer()
@@ -415,8 +415,12 @@ test('client sections (EcosystemPanel, RuntimeControlsRows, ImageSettingsRows, W
     assert.match(runtimeHtml, /config\.permissionMode/)
     assert.match(runtimeHtml, /config\.mcpScopeAll/)
     assert.match(runtimeHtml, /config\.mcpScopeHostOnly/)
+    assert.match(runtimeHtml, /config\.mcpConfigScopeAcp/)
+    assert.match(runtimeHtml, /config\.mcpUseHostToolPolicy/)
     const runtimeOffHtml = renderToStaticMarkup(createElement(RuntimeControlsSection as never, { t, status: { ...status, mcpBridge: false }, loadingAction: null, setCfg }))
     assert.equal(runtimeOffHtml.includes('config.mcpScopeAll'), false)
+    assert.equal(runtimeOffHtml.includes('config.mcpConfigScopeAcp'), false)
+    assert.equal(runtimeOffHtml.includes('config.mcpUseHostToolPolicy'), false)
 
     const imageRowHtml = renderToStaticMarkup(createElement('div', null, renderImageRow(
       t,

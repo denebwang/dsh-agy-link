@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.6.203+deneb.dsh04.1 (2026-12-29, local build)
+
+- Sync upstream 953f518 (includes the sidebar path backport). Keep local MCP tool gating, dynamic refresh and reconnect recovery alongside upstream tool metadata and session persistence.
+- 同步上游 0.6.203，沿用上游侧栏绝对路径修复、工具元数据与会话持久化，保留本地 MCP 工具限制、动态刷新与重连恢复。
+
+## 0.6.203 (2026-12-29)
+
+### English
+
+- **Fix(acp): warn instead of returning stale `end_turn` when async hold is interrupted, and stop 3.5s text-quiet early settlement during autonomous waves (issue #463).** Emit a bilingual synthetic interruption notice and tag `_agyHoldInterrupted` when `bg-hold` breaks due to `proc_exit`, `idle_cap`, `turn_cap`, or `max_continuations` (skipping retries). Add `autonomousTextFallbackMs` (default `30000ms`) so autonomous waves that already emitted text without `usage_update` or terminal `PLANNER_RESPONSE` wait for completion instead of settling after `3.5s`.
+- **Fix(credentials,quota): avoid adopting desktop `unified`/foreign-client grants and clearing `cliUsageSkipUntil` on manual sync (issue #459).** Preserve `unified` and `client_id` metadata when reconciling Windows primary credentials so healthy cached primary grants are not overwritten by Antigravity desktop re-logins; skip `authRequired` quarantining when a system-HOME `unified`/foreign-client grant fails REST refresh with `unauthorized_client`/`invalid_client`. Also clear `cliUsageSkipUntil` when `force=true` so manual quota sync can lift `VALIDATION_REQUIRED`.
+- **Fix(bridge): surface an actionable preset hint when DSH Auto review rejects synthetic bridge call IDs (issue #462).** Annotate `pending root call is missing or ambiguous in the session log` errors and update `approvalPresetHint` / `docs/CONFIGURATION.md` to guide users toward `/permission workspace-write`.
+- **Feat(client): expose `mcpConfigScope` and `mcpUseHostToolPolicy` in settings UI (PR #452, thanks @Ronnoc).** Add localized toggles/controls and end-to-end relay integration coverage.
+- **Fix(toolview,bridge): forward bridged `presentationMeta` and delegate plugin `tool.call.toolview` cards (PR #453, thanks @Ronnoc).** Allow third-party DSH plugin tool views to render natively when called through the reverse MCP bridge.
+- **Fix(stream): cap retained text accumulators without clipping live deltas or tool JSON (PR #456, thanks @Sheldon-Bacchus; #449).** Bound runaway in-memory text accumulation at 2M chars while keeping streaming deltas and tool call arguments intact.
+- **Perf(client): batch DOM observer mutations, bound queue, and rescan on unlock (PR #457, thanks @Sheldon-Bacchus; #449).** Coalesce observer triggers via rAF with a 256-item bounded queue and trigger clean rescans when scroll/interaction locks release.
+- **Feat(persist,lock): async debounced persistence, file-lock hardening, and `PoolStore`/`SessionStore` merge fencing (PR #458, thanks @Sheldon-Bacchus; #449).** Reduce synchronous disk I/O contention across concurrent host processes while preserving dirty-key merge invariants.
+- **Fix(provider,config): support configurable `userSourceKinds` and `syntheticSourceKinds` (PR #460, thanks @zeshuochen; #454).** Extend #454 channel classification with env/override/entry-config allowlists.
+- **Fix(provider): deduplicate AGY-native workspace skills from forwarded DSH `<available_skills>` (PR #461, thanks @Ronnoc).** Prevent duplicate skill injection when skills already exist natively in the workspace.
+
+### 中文
+
+- **修复(acp)：异步等待中断时补发警告而非返回旧 `end_turn`，并修复自主波次 3.5s 文本静默误结算（issue #463）。** 当 `bg-hold` 因 `proc_exit`、`idle_cap`、`turn_cap` 或 `max_continuations` 中断且仍有未完成任务/未回复通知时，标记 `_agyHoldInterrupted`（跳过重试）并输出中英双语中断提示。新增 `autonomousTextFallbackMs`（默认 `30000ms`），防止已输出文本但尚未收到 `usage_update` 或终端 `PLANNER_RESPONSE` 的自主波次被 `3.5s` 静默阈值提前结束并释放 MCP 绑定。
+- **修复(credentials,quota)：避免采纳桌面端 `unified`/异源 client 凭据导致误标 `authRequired`，并在手动同步时清除 `cliUsageSkipUntil`（issue #459）。** 解析并保留 `unified` 与 `client_id` 元数据，主凭据健康时不以桌面端写入的异源 grant 覆盖 `.primary-credential.json`；system-HOME 持有 `unified`/异源 client 凭据在 REST 刷新返回 `unauthorized_client`/`invalid_client` 时不再误标 `authRequired`。同时在 `force=true` 手动同步配额时清除 `cliUsageSkipUntil`，以便解除 `VALIDATION_REQUIRED`。
+- **修复(bridge)：在 DSH Auto review 拒绝合成桥接 call ID 时给出可操作指引（issue #462）。** 捕获 `pending root call is missing or ambiguous in the session log` 并附加切换到 `/permission workspace-write` 的提示，同时补齐 `approvalPresetHint` 与 `docs/CONFIGURATION.md` 说明。
+- **新特性(client)：设置页暴露 `mcpConfigScope` 与 `mcpUseHostToolPolicy`（PR #452，感谢 @Ronnoc）。** 补齐多语言控件与子代理中继端到端测试。
+- **修复(toolview,bridge)：透传反向桥 `presentationMeta` 并委托第三方插件 `tool.call.toolview` 卡片（PR #453，感谢 @Ronnoc）。**
+- **修复(stream)：为流式文本累加器设置 2M 保留上限，同时不裁剪实时 delta 与完整工具 JSON（PR #456，感谢 @Sheldon-Bacchus；#449）。**
+- **性能(client)：DOM 观察器 rAF 合批、256 条有界队列与解锁重扫（PR #457，感谢 @Sheldon-Bacchus；#449）。**
+- **新特性(persist,lock)：异步防抖持久化、跨进程文件锁加固与 `PoolStore`/`SessionStore` 合并围栏（PR #458，感谢 @Sheldon-Bacchus；#449）。**
+- **修复(provider,config)：支持可配置的 `userSourceKinds` 与 `syntheticSourceKinds`（PR #460，感谢 @zeshuochen；#454）。**
+- **修复(provider)：去重 AGY 原生工作区 skills，避免与 DSH `<available_skills>` 重复注入（PR #461，感谢 @Ronnoc）。**
+
+## 0.6.202 (2026-12-27)
+
+### English
+
+- **Fix(provider,host): treat `plugin:<channel>` messages with `form: 'user'` or `'message'` as real human input (issue #454).** External chat-channel plugins no longer get their inbound messages dropped as synthetic `plugin:*` telemetry; notices/snapshots remain synthetic. Human-turn and mid-turn steer recognition share the same rule.
+
+### 中文
+
+- **修复(provider,host)：将 `plugin:<channel>` 且 `form: 'user'` / `'message'` 的消息视为真实用户输入（issue #454）。** 外部聊天通道插件的入站消息不再被 `plugin:*` 合成过滤器丢弃；notice/snapshot 仍按合成上下文处理，human turn 与 mid-turn steer 识别使用同一规则。
+
+## 0.6.201 (2026-12-27)
+
+### English
+
+- **Fix(provider): preserve warm agy conversation bindings across `dsh-live-compact` `spine-checkpoint` / `spine-fold` local pruning (issue #439, PR #444, thanks @chenzemin).** Track `lastSpineKey` watermarks, ignore tool-result spoofing, realign in-memory slicing without mutating the store before turn completion, and rebase stored `lastMessageCount` on confirmed spine advances while keeping full compaction (`keyRotated`) precedence and #273 high-water protection for ordinary shrinks.
+- **Fix(sessions, host, acp): guard cross-session `conversationId` collisions with O(1) indexed lookups, split per-step dispatch permits & bare-route turn pinning, harden `staleDispatch()`, and eliminate duplicate `session/cancel` during ACP handoff (issues #425, #434; PRs #445, #446, #447, thanks @Sheldon-Bacchus).** Reject distinct DSH base sessions claiming the same `conversationId` (covering `:acc_*`, `:primary`, `:gemini_api_key`, and `:gemini_key:*` suffixes), replace O(B²) collision scans with a lazy `conversationId` index, pause new dispatches immediately when a step closes while keeping the cross-step run lease alive for in-flight calls, prevent queued calls from an aborted turn from executing on the next turn, and pass `{ skipCancel: true }` into `closeSessionConfirmed()` when handoff already cancelled the holder.
+- **Fix(mapper, client): trip runaway streamed URLs and guard oversized compaction mutation scans (PR #448, thanks @Sheldon-Bacchus).** Add an O(N) `StreamUrlCircuitBreaker` / `StreamUrlBreakerPool` capping runaway `search_web` grounding redirect URLs (1024 chars) and ordinary `http(s)` URLs (4096 chars) outside code fences, and skip compaction text-node scans beyond 4096 chars.
+- **Fix(client): pass absolute paths in `openInRightSidebar` for DSH `workspaceFiles` (PR #451, thanks @Ronnoc).** Keep absolute paths intact and resolve relative paths against the session working directory when opening local files in DSH's right sidebar.
+- **Fix(provider, bridge): recognize `@restregular/dsh-memory` recall snapshots as synthetic context, filter Windows `win_bash` in `host-only` scope, and remove the contradictory host-only routing sentence (issues #441, #442; PR #443).** `{ kind: 'memory', form: 'recall' }` now rides the snapshot channel without triggering false mid-turn `session/cancel` preemption; `win_bash` is excluded in `host-only` scope and host-only routing explicitly allows native AGY workspace file/image/terminal tools.
+- **Fix(client): make the `/atw` `BtwCard` header responsive on narrow mobile screens (issue #440).** Allow `.agy-btw-head` and `.agy-btw-actions` to wrap cleanly with right alignment, let `.agy-btw-status` shrink with ellipsis so Collapse and Dismiss buttons are never clipped, and bound the copy-toast timer and retired-epoch cache.
+- **Fix(media, test): preserve up to `maxRetained` jobs and enforce strict eviction bounds in `MediaJobStore`, fix cross-platform download-dir assertion on Windows, and add Gemini API media backend/parser/artifact regression coverage.**
+
+### 中文
+
+- **修复(provider)：在 `dsh-live-compact` 的 `spine-checkpoint` / `spine-fold` 局部修剪下保留暖 `agy` 会话绑定（issue #439，PR #444，感谢 @chenzemin）。** 跟踪 `lastSpineKey` 水印、忽略 tool-result 伪造、回合成功前仅在内存重对齐切片位置、确认推进后重设 `lastMessageCount` 基线，同时保持全量压缩（`keyRotated`）优先及普通缩减下的 #273 高水位保护。
+- **修复(sessions, host, acp)：为 `SessionStore` 增加跨会话 `conversationId` 冲突防线与 O(1) 索引查询、拆分单步分发许可与裸路由回合钉选、加固 `staleDispatch()` 并消除 ACP 交接重复 `session/cancel`（issue #425、#434；PR #445、#446、#447，感谢 @Sheldon-Bacchus）。** 拒绝不同 DSH 基础会话共享同一 `conversationId`（覆盖 `:acc_*`、`:primary`、`:gemini_api_key` 与 `:gemini_key:*` 后缀），以懒建索引替代 O(B²) 全表扫描；步骤关闭时立即暂停新分发同时保持跨步运行租约让在途调用平滑收尾，阻止已中止回合排队调用落入下一回合，交接已取消时通过 `{ skipCancel: true }` 避免重复取消。
+- **修复(mapper, client)：流式超长 URL 熔断与超大文本节点压缩扫描防护（PR #448，感谢 @Sheldon-Bacchus）。** 新增 O(N) `StreamUrlCircuitBreaker` / `StreamUrlBreakerPool`，在代码块外实时截断失控的 `search_web` 跳转链接（1024 字符）与普通超长 `http(s)` 链接（4096 字符），并对超过 4096 字符的文本节点跳过压缩标记扫描。
+- **修复(client)：`openInRightSidebar` 传递绝对路径以适配 DSH `workspaceFiles`（PR #451，感谢 @Ronnoc）。** 打开右侧栏预览时保留绝对路径，并将相对路径按会话工作目录解析为绝对路径。
+- **修复(provider, bridge)：将 `@restregular/dsh-memory` 的 `{ kind: 'memory', form: 'recall' }` 识别为合成快照上下文、`host-only` 纳入 Windows `win_bash` 过滤并消除自相矛盾的路由提示词（issue #441、#442；PR #443）。** 记忆 recall 经 snapshot 通道传递而不再触发错误 `session/cancel` 抢占；`host-only` 不再暴露 `win_bash` 并明确放行 AGY 原生工作区文件/图片/终端工具。
+- **修复(client)：适配手机窄屏下的 `/atw` 旁路提问卡片顶栏布局（issue #440）。** 允许 `.agy-btw-head` 与 `.agy-btw-actions` 自动折行并靠右对齐、状态文本可收缩省略，确保「收起」与关闭按钮永不被裁剪，并收紧复制提示定时器与退役 epoch 集合上限。
+- **修复(media, test)：修复 `MediaJobStore` 持久化截断至 30 条及驱逐边界问题、修复 macOS 下载目录测试在 Windows 下的路径分隔符断言，并补齐 Gemini API 媒体后端/解析器/产物校验回归测试覆盖。**
+
+## 0.6.200+deneb.dsh04.1 (2026-12-27, local build)
+
+- Backport [5b4fde2](https://github.com/amlyczz/dsh-agy-link/commit/5b4fde2cf6a1a28117233a82c503bdcf4abb9cce) and its client tests for DSH 0.4.0-rc.1. Sidebar file previews keep absolute paths and resolve relative paths against the session working directory when available. This is not the full upstream 0.6.201 release.
+- 本地版仅回移上游侧栏绝对路径修复及测试，保留当前分支的 MCP 定制与原有 DSH 依赖范围。
+
 ## 0.6.200 (2026-12-25)
 
 ### English

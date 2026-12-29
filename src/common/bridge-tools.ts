@@ -6,7 +6,7 @@ type Tool = { name: string }
 // Exact names only. A plugin's read_ticket or terminal_report remains a host tool.
 const BASIC_TOOLS = new Set([
   'read', 'read_image', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'ls',
-  'bash', 'pwsh', 'sh', 'shell', 'job_list', 'job_output', 'job_kill',
+  'bash', 'win_bash', 'pwsh', 'sh', 'shell', 'job_list', 'job_output', 'job_kill',
   'terminal_open', 'terminal_close', 'terminal_list', 'terminal_read', 'terminal_send', 'terminal_signal',
   'read_file', 'view_file', 'open_file', 'write_file', 'write_to_file', 'create_file', 'delete_file',
   'edit_file', 'replace_file_content', 'multi_replace_file_content', 'list_dir', 'list_directory',
@@ -160,7 +160,7 @@ export function diagnoseBridge(cfg: PluginConfig, tools: readonly Tool[] | undef
   if (!cfg.mcpBridge) issues.push('To call these tools (mcpBridge=false), enable Reverse MCP bridge in Settings → Runtime.')
   if (!cfg.forwardSystemPrompt) issues.push('To forward DSH instructions (forwardSystemPrompt=false), enable forwardSystemPrompt in the plugin configuration.')
   if (approvalPresetHint) {
-    issues.push('DSH subagent tools are bridged, but the Full access preset (approval: never) auto-denies approval-requiring bridged calls without a prompt; select an approval-enabled preset such as Workspace Write (/permission workspace-write) to use them.')
+    issues.push('DSH subagent tools are bridged, but the Full access preset (approval: never) auto-denies approval-requiring bridged calls without a prompt, and Auto review (auto) rejects synthetic bridge call IDs with "pending root call is missing or ambiguous in the session log"; select Workspace Write (/permission workspace-write) to use them.')
   }
   const level = !cfg.mcpBridge && !cfg.forwardSystemPrompt ? 'info' : 'warn'
   logOnce('bridge:' + JSON.stringify(diagnostic), 'DSH host tools [' + hostTools.join(', ') + ']: ' + issues.join(' '), level)
