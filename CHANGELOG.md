@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.6.206+deneb.dsh04.1 (2026-12-30, local build)
+
+- Sync upstream v0.6.206 (includes #464, #465, #467, arch/budget/hygiene refactors). Retain local MCP tool gating, dynamic refresh, reconnect recovery, and avoid O(N) per-tool svc.get() scans in tools/list.
+- 同步上游 0.6.206，保留本地 MCP 工具限制、动态刷新与重连恢复，并优化 tools/list 工具元数据批量读取以消除逐项 svc.get() 卡顿。
+
+## 0.6.206 (2026-12-29)
+
+### English
+
+- **Fix(background-wakeup,acp): stop duplicate `[Background Task Wakeup]` notices after a non-released native agy timer already fired and reported (issue #467).** When a parallel non-`schedule` tool prevents `scheduleReleased` from cancelling the ACP turn, agy's native timer stays alive and runs its follow-up wave autonomously. The DSH-side local schedule timer is now explicitly marked as a fallback (`nativeAcp`): instead of firing blindly at `delayMs + 2s` (or staying armed because default `TimerCondition: 'never'` never matches `matchesTimerCondition`), it holds in 2s re-check slices (bounded at 90s past original due time) while native ACP post-turn work or a foreground turn is active, and `clearNativeScheduleFallbacks()` clears due/near-due native fallback timers and drops queued `kind: 'schedule'` notices as soon as a native ACP report is presented, wake-delivered, or confirmed on screen. Future schedules and genuine fallback wakes (when the native timer never fires) are preserved.
+
+### 中文
+
+- **修复(后台唤醒,acp)：非释放的 agy 原生定时器已触发并完成汇报后不再重复推送 `[Background Task Wakeup]`（issue #467）。** 当并行调用的非 `schedule` 工具使 ACP 回合未触发 `scheduleReleased` 时，agy 原生定时器仍存活并会在到点后自主执行后续工具与报告。DSH 本地定时器现在显式标记为兜底角色（`nativeAcp`）：不再在 `delayMs + 2s` 盲目唤醒，也不因默认 `TimerCondition: 'never'` 无法匹配 `matchesTimerCondition` 而残留；原生 ACP 波次或前台回合活动期间按 2s 分片延后（最长不超过原始到点后 90s），并在原生 ACP 报告直呈、经唤醒交付或经 `noteAcpReport` 确认落屏时由 `clearNativeScheduleFallbacks()` 统一清理已到点/临近到点的原生兜底定时器及已排队的 `kind === 'schedule'` 通知。未来到期的定时器与原生静默时的兜底唤醒均完整保留。
+
+## 0.6.205 (2026-12-29)
+
+### English
+
+- **Fix(acp,client): guard `document` teardown on hosts without a DOM and restore `sendSteerablePrompt` execution in `runAcpTurn` when `onSteerReady` is omitted.** Restore the `typeof document !== 'undefined'` guard in `src/client/index.ts` so VM/SSR environments no longer throw `ReferenceError` on teardown, and avoid short-circuiting `sendSteerablePrompt(...)` behind optional chaining.
+- **Style(client,i18n): align console theme tokens to DSH `--dsw-alias-*`, remove decorative chrome, raise micro-text floors to `11px`/`12px`, and simplify setting copy across `zh`, `en`, `es`, and `pt-BR`.** Remove decorative blue drop shadows and colored left-edge seat bars, keep passive pills borderless, and rewrite technical descriptions into plain language.
+- **Refactor(arch,budgets,hygiene): tighten architecture, size, and error-handling ratchets across the codebase.** Promote 9 shared helpers into `src/runtime/` and `src/provider/` (cutting cross-layer runtime edges from `36` to `14` with `0` cycles and `0` hard violations), decompose all `32` oversized functions (`>120` lines) down to `0` (extracting `src/features/acp/run-prompt.ts`, `src/common/config-layers.ts`, and `src/host/oneshot-attempt.ts`), rename all `4` grab-bag modules (`4 -> 0`), and replace swallowed errors across all `>= 4`-hotspot files (`293 -> 148`, max `3`/file) with explicit error handling.
+- **Chore(docs,packaging): move internal Gemini App architecture spec into `.spec/gemini-app-architecture.md` and exclude `CHANGELOG.md` from the published npm tarball.**
+
+### 中文
+
+- **修复(acp,client)：补齐无 `document` 宿主的卸载守卫，并修复 `runAcpTurn` 在未传 `onSteerReady` 时跳过 `sendSteerablePrompt` 的问题。** 恢复 `src/client/index.ts` 中的 `typeof document !== 'undefined'` 判断以避免 VM/SSR 环境下抛出 `ReferenceError`，并消除可选链对 `sendSteerablePrompt(...)` 的短路。
+- **样式(client,i18n)：控制台样式变量对齐 DSH `--dsw-alias-*` 主题 token、移除装饰性蓝光与左彩边、最小字号抬升至 `11px`/`12px`，并同步完成 `zh`/`en`/`es`/`pt-BR` 四语言设置文案人话化。**
+- **重构(arch,budgets,hygiene)：全面收紧架构分层、体积预算与错误处理棘轮。** 将 9 个共享模块上移至 `src/runtime/` 与 `src/provider/`（运行时跨层依赖 `36 -> 14`，0 循环 / 0 硬违规），拆分全部 `32` 个超过 120 行的函数至 **`0`**（抽出 `src/features/acp/run-prompt.ts`、`src/common/config-layers.ts`、`src/host/oneshot-attempt.ts`），重命名全部 `4` 个杂物文件名（`4 -> 0`），并清理全部 `>= 4` 静默吞错热点文件（`293 -> 148`，单文件最高 `3`）。
+- **杂项(docs,packaging)：将内部 Gemini App 架构文档迁至 `.spec/gemini-app-architecture.md`，并将 `CHANGELOG.md` 移出 npm 发布包。**
+
+## 0.6.204 (2026-12-29)
+
+### English
+
+- **Fix(bridge): keep grant-pinned ACP step wait alive across multi-second same-turn `agy_tool` replay gaps (issue #464).** Pin `TurnOwner.valid()` to `assembly.signal` and the session route token across step-release gaps, raise the default host-side ACP grant rebind wait budget to `ACP_GRANT_STEP_WAIT_MS` (`30s`) while keeping `DSH_MCP_STEP_WAIT_MS=0` on the stdio bridge, and slice `waitForToolChange` every `500ms` under the `pending` guard (with a `-20ms` timer jitter tolerance) so turn abort or unbind exits promptly without borrowing later turns.
+- **Fix(session-records,translation): support `@deepseek-ai/dsh-session-store` on DSH 0.3+ and show unsaved translations without duplicate model calls (issue #465).** Declare `@deepseek-ai/dsh-session-store` as an optional peer dependency and resolve `appendPluginRecord` from `@deepseek-ai/dsh-session-store` first with fallback to `@deepseek-ai/dsh-session` (preserving issue #188's no-raw-`session.append` guard, also restoring `acp-report` and `acp-notice` persistence on DSH 0.3+). Expose `TranslateResult.persisted` and enter an amber `unsaved` button state with a copyable preview dialog when persistence fails, reopening the cached translation on repeat clicks without re-calling the model.
+- **Fix(provider,accounts): harden wildcard `userSourceKinds`, quarantine corrupt `pool.json` after `last-good` recovery, and follow symlinked workspace skill directories.** Prevent `userSourceKinds: ['*']` from promoting `skill-catalog` or explicit DSH synthetic `ContextForm` entries; rename corrupt `pool.json` out of the way after recovering from `.last-good` so subsequent persists succeed; allow symlinked skill folders during native skill deduplication.
+- **Chore(lint): tighten `budgets-allowlist.json` and `hygiene-allowlist.json` ratchets to lock prior reductions.**
+
+### 中文
+
+- **修复(bridge)：在同回合多秒 `agy_tool` 回放空窗内保持 grant 钉选的 ACP 步骤等待（issue #464）。** 将 `TurnOwner.valid()` 绑定到 `assembly.signal` 与会话路由 token 以跨越步骤释放空窗，宿主侧 ACP grant 重绑默认等待预算提升至 `ACP_GRANT_STEP_WAIT_MS`（`30s`），同时保留 stdio 桥的 `DSH_MCP_STEP_WAIT_MS=0` 回合隔离不变式，并在 `waitForToolChange` 的 `pending` 守卫下按 `500ms` 分片复核（含 `-20ms` 定时器抖动容差），确保回合中止或解绑立即退出且绝不借用后续回合。
+- **修复(session-records,translation)：适配 DSH 0.3+ `@deepseek-ai/dsh-session-store` 并在保存失败时直接展示译文且避免重复调用模型（issue #465）。** 将 `@deepseek-ai/dsh-session-store` 声明为可选 `peerDependencies`，按 `@deepseek-ai/dsh-session-store` → `@deepseek-ai/dsh-session` 顺序解析 `appendPluginRecord`（保留 issue #188 不回退裸 `session.append` 的底线，同时恢复 DSH 0.3+ 上 `acp-report` 与 `acp-notice` 落库）。新增 `TranslateResult.persisted`，落库失败时按钮进入琥珀色 `unsaved` 状态并弹出可复制预览框，再次点击直接重开缓存译文。
+- **修复(provider,accounts)：加固通配 `userSourceKinds`、在 `last-good` 恢复后隔离损坏的 `pool.json` 并支持软链接工作区 Skill 目录。** 防止 `userSourceKinds: ['*']` 误升 `skill-catalog` 或显式 DSH 合成 `ContextForm` 条目；从 `.last-good` 恢复后重命名隔离损坏的 `pool.json`，避免后续写入被永久阻断；原生 Skill 去重跟随软链接目录。
+- **杂项(lint)：收紧 `budgets-allowlist.json` 与 `hygiene-allowlist.json` 棘轮基线以锁定存量改进。**
+
 ## 0.6.203+deneb.dsh04.1 (2026-12-29, local build)
 
 - Sync upstream 953f518 (includes the sidebar path backport). Keep local MCP tool gating, dynamic refresh and reconnect recovery alongside upstream tool metadata and session persistence.
@@ -286,7 +333,6 @@
 
 - **修复(bridge)：当 AGY 使用压缩前名称调用动态加载的 MCP 工具时，按原始 DSH 名称解析（issue #399）。** stdio bridge 的 `tools/call` 解析现在从对外公布的 `name` 回退匹配 `_dshName`，因此 `load_tools` 返回原始长名称（如 Notion `notion-create-file-upload`）时可在动态加载后正常调用，同时仍保持 64 字符的对外别名；未加载/已撤销工具仍会经过宿主 step/scope/allowlist 准入检查并被拒绝。
 
-<<<<<<< HEAD
 ## 0.6.183 (2026-12-20)
 
 ### English

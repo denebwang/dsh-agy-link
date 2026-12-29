@@ -326,3 +326,40 @@ test('stdio bridge preserves last-good tools/list across transient no-step-bindi
   child.stdin?.end()
   child.kill()
 })
+test('perf regression: /tools reuses svc.getAll() map instead of calling svc.get() N times per tool', async (t) => {
+  const agent = { id: 'perf-agent' }
+  const defs = Array.from({ length: 60 }, (_, i) => ({
+    name: `tool_${i}`,
+    description: `Tool ${i}`,
+    parameters: { type: 'object', properties: {} },
+  }))
+  let getCalls = 0
+  let getAllCalls = 0
+  const svc = {
+    getAll(viewer: unknown) {
+      assert.equal(viewer, agent)
+      getAllCalls += 1
+      return defs
+    },
+    get(name: string) {
+      getCalls += 1
+      return defs.find(d => d.name === name)
+    },
+    async execute() { return { results: [] } },
+  }
+  const bridge = await startMcpBridge({
+    bridgeScript: resolve('src/host/bridge.mjs'),
+    resolveAgent: () => agent,
+    tools: () => svc as never,
+    allowlist: () => '',
+  })
+  t.after(() => bridge.close())
+  const res = await fetch(bridge.url + '/tools', {
+    headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-session': 'perf-agent' },
+  })
+  assert.equal(res.status, 200)
+  const body = (await res.json()) as { tools: Array<{ dshName: string }> }
+  assert.equal(body.tools.length, 60)
+  assert.equal(getCalls, 0, 'must not call svc.get() in an O(N) loop when svc.getAll() already returned definitions')
+  assert.ok(getAllCalls >= 1)
+})
