@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.207+deneb.dsh04.1 (2026-12-30, local build)
+
+- Sync upstream v0.6.207 (opt-out `nativeUpdateSteps` toggle to prefer DSH Timeline, #468). Retain local MCP tool gating, dynamic refresh, reconnect recovery, and batched `svc.getAll()` lookup in `/tools`.
+- 同步上游 0.6.207（新增可选关闭 `nativeUpdateSteps` 开关以优先使用 DSH Timeline，#468），保留本地 MCP 工具限制、动态刷新、重连恢复及 `/tools` 批量查表优化。
+
+## 0.6.207 (2026-12-30)
+
+### English
+
+- **Feat(config,bridge): add opt-out `nativeUpdateSteps` switch to prefer DSH Timeline (`timeline_*`) over native AGY `update_steps` (issue #468, thanks @TZHCODY).** Default stays `true` (zero change to prompt bytes, tool behavior, or upstream cache hashes). Setting `nativeUpdateSteps: false` (via Settings → Runtime controls → *Native AGY update_steps*, HTTP `/config`, plugin config, or `DSH_AGY_NATIVE_UPDATE_STEPS=false`) injects a concise `timeline_*` routing directive on non-aux turns, denies unprefixed native `update_steps` at the ACP `session/request_permission` layer (including `skip` mode, merged into a single per-session permission denier alongside `nativeSubagents: false` so predicates never overwrite each other), and logs a one-time visible warning step if agy still attempts it. Bridged `mcp_*` tools and DSH `timeline_*` tools are never blocked.
+
+### 中文
+
+- **新特性(配置,桥接)：新增 `nativeUpdateSteps` 开关，可优先使用 DSH Timeline（`timeline_*`）替代 AGY 原生 `update_steps`（issue #468，感谢 @TZHCODY）。** 默认保持 `true`（提示词字节、工具行为与上游缓存哈希完全不变）。设为 `nativeUpdateSteps: false`（可通过 设置 → 运行时控制 →「AGY 原生 update_steps」、HTTP `/config`、插件配置或 `DSH_AGY_NATIVE_UPDATE_STEPS=false`）后：在非辅助回合注入精简的 `timeline_*` 路由提示；在 ACP `session/request_permission` 层（含 `skip` 模式）拒绝未带 `mcp_` 前缀的原生 `update_steps`，并与 `nativeSubagents: false` 合并为单一 `permissionDenier` 避免互相覆盖；若仍尝试调用则记录一次性可见告警卡片。桥接的 `mcp_*` 工具与 DSH `timeline_*` 工具绝不被拦截。
+
 ## 0.6.206+deneb.dsh04.1 (2026-12-30, local build)
 
 - Sync upstream v0.6.206 (includes #464, #465, #467, arch/budget/hygiene refactors). Retain local MCP tool gating, dynamic refresh, reconnect recovery, and avoid O(N) per-tool svc.get() scans in tools/list.

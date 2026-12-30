@@ -1,7 +1,7 @@
 import { sourceKindRulesOf, type SourceKindRules } from '../common/source-kinds.ts'
 import { projectStepTools } from '../common/bridge-tools.ts'
 import { formatDeniedNativeToolsNotice, resolveDeniedNativeToolNames } from '../common/native-tool-policy.ts'
-import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
+import { NATIVE_SUBAGENTS_DISABLED_NOTICE, NATIVE_UPDATE_STEPS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
 import { transferReceipt } from './context-transfer-file.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
@@ -93,7 +93,9 @@ function toolHints({ ctx: { isAux }, cfg, routingTools, options }: PromptPlanInp
     dshToolsOnly: cfg.mcpDshToolsOnly, stepTools: routingTools ?? options.tools,
   })
   const native = denied.length ? `${formatDeniedNativeToolsNotice(denied, cfg.mcpDshToolsOnly)}\n\n` : ''
-  return native + (!cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : '')
+  return native
+    + (!cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : '')
+    + (cfg.nativeUpdateSteps === false && !isAux ? `${NATIVE_UPDATE_STEPS_DISABLED_NOTICE}\n\n` : '')
 }
 
 function bridgeRouting({ bridgeServer: server, routingTools, cfg, options, ctx }: PromptPlanInput) {

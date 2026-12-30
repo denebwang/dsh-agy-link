@@ -2,7 +2,12 @@
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { formatRestrictedNativeToolWarning, isDeniedNativeToolName, isStagedReadExemptTool } from '../../common/native-tool-policy.ts'
-import { formatRestrictedSubagentWarning, isRestrictedNativeSubagentTool } from '../../common/subagent-policy.ts'
+import {
+  formatRestrictedStepWarning,
+  formatRestrictedSubagentWarning,
+  isRestrictedNativeStepTool,
+  isRestrictedNativeSubagentTool,
+} from '../../common/subagent-policy.ts'
 import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import type { AcpProcess } from './client.ts'
@@ -84,7 +89,7 @@ export function bindAcpPermissionBridge(
   proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'>,
   sid: string,
   input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & {
-    cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'>
+    cfg?: Partial<Pick<AttemptInput['cfg'], 'nativeSubagents' | 'nativeUpdateSteps'>>
     deniedNativeTools?: readonly string[]
     stagedReadDirs?: readonly string[]
   },
@@ -92,12 +97,15 @@ export function bindAcpPermissionBridge(
   rejections?: Set<string>,
 ): () => void {
   const cleanups: Array<() => void> = []
+  // Combine all native tool denials into ONE per-session predicate (permissionDeniers is a single-entry map per sid).
   const blockSubagents = !input.isAux && input.cfg?.nativeSubagents === false
+  const blockUpdateSteps = !input.isAux && input.cfg?.nativeUpdateSteps === false
   const deniedSet = !input.isAux && input.deniedNativeTools?.length ? new Set(input.deniedNativeTools) : null
   const stagedReadDirs = input.stagedReadDirs ?? []
-  if ((blockSubagents || deniedSet) && typeof proc.setPermissionDenier === 'function') {
+  if ((blockSubagents || blockUpdateSteps || deniedSet) && typeof proc.setPermissionDenier === 'function') {
     cleanups.push(proc.setPermissionDenier(sid, (toolName, params) => {
       if (blockSubagents && isRestrictedNativeSubagentTool(toolName)) return true
+      if (blockUpdateSteps && isRestrictedNativeStepTool(toolName)) return true
       if (deniedSet && isDeniedNativeToolName(toolName, deniedSet) && !isStagedReadAllowed(toolName, params, stagedReadDirs)) return true
       return false
     }))
@@ -168,6 +176,27 @@ export function maybeWarnRestrictedSubagent(
   return true
 }
 
+/** Record one visible warning if agy emits native update_steps while `nativeUpdateSteps` is off. */
+export function maybeWarnRestrictedStep(
+  toolName: string | undefined,
+  rec: Pick<RunRecording, 'append'>,
+  alreadyWarned: boolean,
+  log?: (msg: string) => void,
+): boolean {
+  if (alreadyWarned || !toolName || !isRestrictedNativeStepTool(toolName)) return alreadyWarned
+  const text = formatRestrictedStepWarning(toolName)
+  rec.append({
+    kind: 'step',
+    stepKey: 'acp-native-update-steps-disabled',
+    stepKind: 'subagent',
+    text,
+    state: 'ERROR',
+    raw: { tool: toolName },
+  })
+  log?.(`acp: ${text}`)
+  return true
+}
+
 /** Record one visible warning if agy emits a native tool disabled by DSH host tool policy. */
 export function maybeWarnRestrictedNativeTool(
   toolName: string | undefined,
@@ -183,18 +212,24 @@ export function maybeWarnRestrictedNativeTool(
   return true
 }
 
-/** Combined single-shot warning check for disabled native subagent and host-denied native tools. */
+/** Combined single-shot warning check for disabled native subagent, update_steps, and host-denied native tools. */
 export function createRestrictedToolWarner(
-  input: Pick<AttemptInput, 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'>; deniedNativeTools?: readonly string[] },
+  input: Pick<AttemptInput, 'isAux'> & {
+    cfg?: Partial<Pick<AttemptInput['cfg'], 'nativeSubagents' | 'nativeUpdateSteps'>>
+    deniedNativeTools?: readonly string[]
+  },
   rec: Pick<RunRecording, 'append'>,
   log?: (msg: string) => void,
 ): (toolName: string | undefined) => void {
   const checkSubagent = !input.isAux && input.cfg?.nativeSubagents === false
+  const checkUpdateSteps = !input.isAux && input.cfg?.nativeUpdateSteps === false
   const deniedSet = !input.isAux && input.deniedNativeTools?.length ? new Set(input.deniedNativeTools) : null
   let warnedSubagent = false
+  let warnedStep = false
   let warnedNative = false
   return (toolName) => {
     if (checkSubagent) warnedSubagent = maybeWarnRestrictedSubagent(toolName, rec, warnedSubagent, log)
+    if (checkUpdateSteps) warnedStep = maybeWarnRestrictedStep(toolName, rec, warnedStep, log)
     if (deniedSet) warnedNative = maybeWarnRestrictedNativeTool(toolName, deniedSet, rec, warnedNative, log)
   }
 }
