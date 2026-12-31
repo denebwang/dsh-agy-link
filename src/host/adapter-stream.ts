@@ -2,8 +2,7 @@
 // continuation span resume, TAT rate-limit spacing, session steer/debounce
 // ownership, and AttemptDeps/AttemptInput assembly. Every function stays <= 120 lines.
 import { LlmError, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { stateDir } from '../common/config.ts'
-import { resolveDeniedNativeToolNames } from '../common/native-tool-policy.ts'
+import { buildNativeToolRestriction } from './native-tool-restriction.ts'
 import { isGeminiAppCompatibleModel } from '../common/gemini-app-models.ts'
 import { geminiAppAccountId } from '../common/gemini-app-types.ts'
 import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
@@ -17,17 +16,15 @@ import { resolveAttemptOverrides, waitForRunSettle, type AttemptDeps, type Attem
 import type { CallContext } from '../provider/call-context.ts'
 import type { FailoverBudget } from '../provider/failover-budget.ts'
 import type { StatusNoticeBlock } from '../provider/notices.ts'
-import { defaultContextTransferDir } from '../provider/context-delivery.ts'
 import type { PromptPlan } from '../provider/prompt.ts'
-import { defaultMediaDir } from './media.ts'
-import { sourceKindRulesOf } from '../common/source-kinds.ts'
+import { isPeerNotice, sourceKindRulesOf } from '../common/source-kinds.ts'
 import { promptBudgetBytes } from '../provider/prompt-budget.ts'
 import { bindingWatermarks } from '../provider/prompt-binding.ts'
 import {
   INTERRUPTION_NOTICE,
   MID_TURN_STEER_NOTICE,
   hasNewHumanTask,
-  hasSameTurnUnresolvedFollowUp,
+  currentTurnInputs,
   promptIdentity,
   withInterruptionNotice,
   withMidTurnSteerNotice,
@@ -65,6 +62,19 @@ export async function* tryResumeContinuation(opts: {
   warnOnce: (key: string, msg: string) => void
 }): AsyncGenerator<StreamChunk, boolean, void> {
   const rec = opts.deps.runs.get(opts.continuation.runId)
+  if (rec !== undefined && !rec.isSettled && rec.hasResult && !rec.hasConsumableResult && !opts.signal?.aborted) {
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        opts.signal?.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, 3_500)
+      timer.unref?.()
+      opts.signal?.addEventListener('abort', done, { once: true })
+      void rec.whenSettled().then(done, done)
+    })
+  }
   const deadFailure = rec !== undefined && rec.isSettled ? rec.failureInfo : null
   const mirrorLive = opts.mirrorTools && opts.hasToolSupport && (opts.deps.isMirrorToolAvailable?.(opts.sessionKey) ?? true)
   const deadNoResult = rec !== undefined && rec.isSettled && deadFailure === null
@@ -72,7 +82,10 @@ export async function* tryResumeContinuation(opts: {
   const deadRevivable = deadFailure !== null && isRevivableFailure(deadFailure.code)
   if (rec !== undefined && !deadNoResult && !deadRevivable && !(deadFailure !== null && opts.claimFailover(opts.sessionKey, deadFailure.code))) {
     opts.lease?.resume()
-    yield* driveSpanImpl(
+    const telemetry: StreamChunk[] = []
+    let finish: (StreamChunk & { type: 'finish' }) | null = null
+    let emittedContent = false
+    for await (const chunk of driveSpanImpl(
       opts.deps,
       rec,
       opts.continuation.eventIndex + 1,
@@ -84,7 +97,26 @@ export async function* tryResumeContinuation(opts: {
       undefined,
       false,
       opts.sessionKey,
-    )
+    )) {
+      if (chunk.type === 'finish') { finish = chunk; continue }
+      if (chunk.type === 'usage') { telemetry.push(chunk); continue }
+      emittedContent = true
+      yield chunk
+    }
+    if (finish !== null && finish.reason.kind === 'error' && !emittedContent && rec.isSettled) {
+      const f = rec.failureInfo
+      if (f !== null && (isRevivableFailure(f.code) || opts.claimFailover(opts.sessionKey, f.code))) {
+        opts.deps.runs.forget(opts.continuation.runId)
+        opts.warnOnce(
+          'dead-continuation:' + opts.continuation.runId,
+          'agy run ' + opts.continuation.runId + ' settled in ' + f.code + ' — retrying this step instead of replaying it'
+            + (isRevivableFailure(f.code) ? ' with a fresh process' : (f.code === Err.NETWORK && opts.sharesSingleEgress() ? ' on the same account (shared egress)' : ' on another account')),
+        )
+        return false
+      }
+    }
+    for (const chunk of telemetry) yield chunk
+    if (finish !== null) yield finish
     if (!rec.isSettled && !rec.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(rec.whenSettled())
     return true
   }
@@ -149,7 +181,8 @@ async function preemptLiveRun(opts: {
     if (!exited) opts.log?.('previous agy run did not exit within 1.5s after producing its result — preempting it')
   }
   const wasConsumable = liveRun.hasConsumableResult
-  const sameTurnSteer = !wasConsumable && hasSameTurnUnresolvedFollowUp(opts.messages, binding)
+  const inputs = currentTurnInputs(opts.messages, 0, sourceKindRulesOf(opts.cfg))
+  const sameTurnSteer = !wasConsumable && !binding?.interrupted && inputs.length >= 2
   if (!liveRun.isSettled) {
     const liveCid = (liveRun.accountHome ?? '') === (opts.account?.dir ?? '') ? liveRun.conversationId : null
     if (!wasConsumable && !sameTurnSteer) {
@@ -185,7 +218,7 @@ async function preemptLiveRun(opts: {
     }
     if (!wasConsumable) {
       if (sameTurnSteer) {
-        if (!prompt.includes(MID_TURN_STEER_NOTICE)) {
+        if (!isPeerNotice(inputs.at(-1)) && !prompt.includes(MID_TURN_STEER_NOTICE)) {
           prompt = withMidTurnSteerNotice(prompt, promptBudgetBytes(opts.cfg))
         }
       } else if (!prompt.includes(INTERRUPTION_NOTICE)) {
@@ -233,6 +266,7 @@ export async function* acquireSessionOwnership(opts: {
   const identity = promptIdentity(prompt)
   const sourceRules = sourceKindRulesOf(opts.cfg)
   const lifecycleHop = !hasNewHumanTask(opts.messages, sourceRules)
+    && !opts.messages.slice(opts.plan.lastAssistantIdx + 1).some(isPeerNotice)
   const samePrompt = prevPrompt !== undefined && (prevPrompt.prompt === identity || lifecycleHop)
   const redriveLiveRun = async function* (run: RunRecording, from: number): AsyncGenerator<StreamChunk, void, void> {
     opts.activeSessionPrompts.set(opts.sessionKey, { prompt: identity, startedAt: now, inFlight: true })
@@ -401,25 +435,6 @@ export function buildAttemptDispatch(opts: {
     ...resolveAttemptOverrides(options, cfg),
   }
   return { attemptDeps, attemptInput }
-}
-
-function buildNativeToolRestriction(
-  cfg: PluginConfig,
-  ctx: CallContext,
-  stepTools: ReadonlyArray<{ name: string }> | undefined,
-  stagedDirs: readonly string[],
-): { deniedNativeTools?: readonly string[]; stagedReadDirs?: readonly string[] } {
-  const deniedNativeTools = resolveDeniedNativeToolNames({
-    isAux: ctx.isAux,
-    mcpBridge: cfg.mcpBridge,
-    mcpBridgeScope: cfg.mcpBridgeScope,
-    dshToolsOnly: cfg.mcpDshToolsOnly,
-    stepTools,
-  })
-  if (deniedNativeTools.length === 0) return {}
-  const baseState = stateDir()
-  const stagedReadDirs = [...new Set([defaultContextTransferDir(baseState), defaultMediaDir(baseState), ...stagedDirs])]
-  return { deniedNativeTools, stagedReadDirs }
 }
 
 function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {

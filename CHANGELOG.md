@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.6.211+deneb.dsh04.1 (2026-12-31, local build)
+
+- Sync upstream v0.6.208–0.6.211. Keep the local MCP tool policy, dynamic refresh, reconnect recovery and batched lookup alongside the new `forwardSystemPrompt` switch.
+- 同步上游 0.6.208–0.6.211，保留本地 MCP 工具限制、动态刷新、重连恢复与批量查表优化，兼容新增的 `forwardSystemPrompt` 开关。
+
+## 0.6.211 (2026-12-31)
+
+### English
+
+- **Feat(client,orchestration): render the 编排 entry as a DSH session-panel activity instead of a duplicate header pill (PR #475, thanks @elexstra).** On hosts exposing `sessionPanelActivities`, register `agy-orchestration` (order 210, after native subagents) and its `conversation.session.panel.activity.icon` island glyph: while an agy turn is live or an agy subagent is running, the session island shows the 编排 icon/count and the panel lists the active seat (tokens/calls) plus running agy subagent rows that navigate to the 编排 right-sidebar tab. Hosts without `sessionPanelActivities` keep the fallback header chip (and regain it automatically if the activity unregisters). `showOrchestration=false` or a missing right sidebar hides the activity and stops `/orchestration` polling (issue #269); non-React `orchestrationSnapshotSource(sessionId)` shares ETag/polling state with `useOrchestration`, which also stops polling when its tab is closed or disabled. Reasoning output and PTC mapping are unchanged.
+
+### 中文
+
+- **新增(client,orchestration)：将「编排」入口合并为 DSH 会话面板活动，替代重复的会话头胶囊（PR #475，感谢 @elexstra）。** 在提供 `sessionPanelActivities` 的宿主上注册 `agy-orchestration` 活动（order 210，排在原生子代理之后）及 `conversation.session.panel.activity.icon` 会话岛图标：当 AGY 回合处于 live 或存在运行中的 AGY 子代理时，会话岛显示编排图标与运行计数，活动分栏列出当前活跃席位（含调用数/token）与运行中的子代理行，点击可打开右侧「编排」页。旧宿主自动回退保留原头部按钮（活动注销后也会自动恢复）。`showOrchestration=false` 或无右侧栏时不显示该活动且不轮询 `/orchestration`（issue #269）；非 React 的 `orchestrationSnapshotSource(sessionId)` 与 `useOrchestration` 复用同一 ETag/轮询状态，`useOrchestration` 在关闭/禁用页签时同样停止轮询。不改动 reasoning 输出与 PTC 映射。
+
+## 0.6.210 (2026-12-31)
+
+### English
+
+- **Fix(acp,bg-hold): stop premature async-hold turn closure on log-first completions, running-task heartbeats and server-restart notices (PR #474, thanks @running-syh).**
+  - **Causal barrier on already-resolved completions:** when `tasks/task-N.log` or `messages/*.json` completes a task slightly before `transcript.jsonl` flushes its `SYSTEM_MESSAGE`, `isAlreadyResolvedCompletionMessage()` now still advances `lastCausalBoundaryIdx` and `lastCompletionAtMs`, preventing an earlier pre-wait `PLANNER_RESPONSE` from being emitted as a stale post-completion reply and closing the DSH turn early.
+  - **Lagged & pending-work `PLANNER_RESPONSE` guard:** skip no-tool planner entries whose `createdAtMs` predates the latest completion by >2.5s, and never promote no-tool `PLANNER_RESPONSE` entries to `lastFinalPlannerSeq` while `hasPendingWork()` is still true.
+  - **Heartbeat protection:** ignore `NotificationTimeoutSeconds` still-running heartbeats (`isStillRunningHeartbeat`) in both transcript `SYSTEM_MESSAGE` and brain `messages/*.json` scans (genuine `Task id ".../task-N" finished` results still count even when stdout quotes the heartbeat text).
+  - **Non-sticky restart latch:** clear `serverRestarted` whenever fresh async work (task, subagent, swarm, schedule) is registered later in the same turn so newly spawned work after an earlier restart notice is still held.
+
+### 中文
+
+- **修复(acp,bg-hold)：修复日志先落盘完成、“仍在运行”心跳与重启通知导致的 async-hold 提前关回合竞态（PR #474，感谢 @running-syh）。**
+  - **已结算完成消息的因果屏障**：当 `tasks/task-N.log` 或 `messages/*.json` 先于 `transcript.jsonl` 的 `SYSTEM_MESSAGE` 将任务标为完成后，`isAlreadyResolvedCompletionMessage()` 仍推进 `lastCausalBoundaryIdx` 与 `lastCompletionAtMs`，阻止更早的等待前 `PLANNER_RESPONSE` 被当作完成后的新回复合成并提前关闭 DSH 回合。
+  - **滞后及任务在跑时的 `PLANNER_RESPONSE` 防护**：跳过 `createdAtMs` 早于最近完成时间 2.5s 以上的无工具规划条目，并在 `hasPendingWork()` 仍为真时不将无工具 `PLANNER_RESPONSE` 提升为最终回复（`lastFinalPlannerSeq`）。
+  - **心跳不误判完成**：在 transcript `SYSTEM_MESSAGE` 与 brain `messages/*.json` 两条扫描路径中均忽略 `NotificationTimeoutSeconds` 运行中心跳（`isStillRunningHeartbeat`），而带正式 `Task id ".../task-N" finished` 标记的真实完成结果即使引用了心跳文本仍正常生效。
+  - **重启标志非粘滞化**：同一回合内收到历史重启通知后，若后续新登记了任务/子代理/swarm/定时器等异步工作则重置 `serverRestarted = false`，保证新派生的后台任务仍能被正常保持等待。
+
+## 0.6.209 (2026-12-31)
+
+### English
+
+- **Fix(client,media): recover rewritten media-route images that hit loopback 401 before origin rewrite and rewrite origins ahead of the scan debounce (PR #472, thanks @davidLi17).** Recognize `/plugins/agy-link/media?path=...` URLs (loopback absolute and relative forms, strict pathname check) in failed-image alt-span matching and match by `rawTarget`/`target` when `alt` is empty so multi-image replies recover the right image via the current origin's media route; call `rewriteMediaOrigins(getOrigin())` immediately inside the batched body-mutation callback before the 100 ms image scan debounce (preserving `isInteractionLocked()` gating and `data-agy-origin-rewritten` idempotency).
+
+### 中文
+
+- **修复(client,media)：恢复在来源改写前撞上回环 401 的已改写图片，并在扫描防抖前即时改写回环来源（PR #472，感谢 @davidLi17）。** 失败图片 alt 文本匹配现在支持 `/plugins/agy-link/media?path=...` 路由 URL（回环绝对与相对路径，严格校验 pathname），并在 `alt` 为空时按 `rawTarget`/`target` 匹配避免多图回复错位，统一通过当前源受控媒体路由恢复；在合并后的 DOM 变更回调中先执行 `rewriteMediaOrigins(getOrigin())` 再进入 100ms 图片扫描防抖（保留 `isInteractionLocked()` 门禁与 `data-agy-origin-rewritten` 幂等标记）。
+
+## 0.6.208 (2026-12-30)
+
+### English
+
+- **Fix(provider,host): preserve cross-session peer notices (`plugin:dsh-interconnect` `notice` and `session-message` `relay`) and separate them from human authorization (issue #469, PR #470, thanks @CaFeZn).** Keep peer sender metadata and body across standard prompts, ACP mid-turn steer/rebuild, digests/compaction, and Gemini App prompts as escaped, quoted data (`not user authorization`), preventing older human prompts from being replayed while keeping peer input excluded from `userSourceKinds` wildcards, goal detection, plan decisions, and compaction checkpoints.
+- **Feat(client,config): add `forwardSystemPrompt` toggle in Settings → Runtime Controls GUI (issue #471, thanks @Saki-chan99).** Allowlist `forwardSystemPrompt` as a boolean in `/config`, expose it in `/status` (covered by ETag) and `StatusPayload`, render the toggle row in `RuntimeControlsSection`, add 4-locale copy (`zh`, `en`, `es`, `pt-BR`), and note it in `docs/CONFIGURATION.md`. Default stays `false`.
+- **Perf(span,provider,test): fix two post-result settlement races, eliminate redundant step-field DB retries, apply 80/20 test-suite optimization, and prune low-value source-grep tests.** Wait up to 3.5s in `tryResumeContinuation` when a run already received a non-consumable `result` before `finalizeAttempt` settles (preventing missed post-tool failover); eagerly persist acknowledged `systemWatermarks` in `persistBindingOnResult` on confirmed `ok: true` results (preventing redundant snapshot resends on rapid follow-up turns). Check `findConversationDb()` before entering `stepFieldRetry`, key pending thought lookups by `stepKey`, and skip same-event re-probing in `src/provider/span.ts`. Add `scripts/run-tests.mjs` (bounded concurrency + persistent `NODE_COMPILE_CACHE`, preserving full per-file process isolation and 85/80/80 coverage thresholds), add in-process `fake-agy` mirror (`test/helpers/fake-agy-inproc.ts` via `__setAgyProcessSpawnerForTest`, keeping a real OS spawn smoke test), run `lint-ratchets.test.ts` directly in-process via exported gate runners (with `.d.mts` declarations and raw-text pre-filters in `check-hygiene.mjs`), collapse `agy-db-extract.test.ts` to 1 bounded subprocess, trim/parallelize `mcp-bridge` and async suites with `waitUntil`, delete 4 zero-import/source-grep test files (migrating `translateOr` and English-ASCII checks into `client-i18n.test.ts`), and document speed/value anti-patterns in `.spec/testing.md`.
+
+### 中文
+
+- **修复(provider,host)：保留跨会话代理来信（`plugin:dsh-interconnect` `notice` 与 `session-message` `relay`），并与当前用户授权严格隔离（issue #469，PR #470，感谢 @CaFeZn）。** 在普通提示、ACP 实时介入与重建、历史摘要/压缩及 Gemini App 提示中保留发送方与正文，作为转义后的引用数据传递（显式标注非用户授权），避免回退重放上一条用户输入；同时禁止其被 `userSourceKinds` 通配符提升为人类输入，也不得参与 goal 推断、计划审批或压缩检查点。
+- **新特性(client,config)：在设置 → 运行时控制 GUI 中增加 `forwardSystemPrompt` 开关（issue #471，感谢 @Saki-chan99）。** 在 `/config` 放行布尔校验、`/status` 透传（纳入 ETag）并同步 `StatusPayload`、在 `RuntimeControlsSection` 渲染开关行、补齐 `zh`/`en`/`es`/`pt-BR` 四语言文案，并更新 `docs/CONFIGURATION.md` 说明。默认仍为 `false`。
+- **性能与修复(span,provider,test)：修复两处结果落地竞态，消除 `span.ts` 在无 DB 或流式阶段对 `stepFieldRetry` 的冗余睡眠重试，按二八原则全面优化测试套件并精简低价值测试。** 在 `tryResumeContinuation` 中遇到已收到非可用 `result` 但尚未 settle 的运行等待最多 3.5s（修复工具后续错误跳过故障转移）；在 `persistBindingOnResult` 收到 `ok: true` 结果时同步写入已确认的 `systemWatermarks`（防止紧接着的下一轮重发快照）。调用 `stepFieldRetry` 前先判断 `findConversationDb()`，待补思维步骤改为按 `stepKey` 聚合且跳过同事件重复探测；新增 `scripts/run-tests.mjs`（有界并行 + `NODE_COMPILE_CACHE` 持久化编译缓存，保留单文件进程隔离与 85/80/80 覆盖率阈值），新增 `test/helpers/fake-agy-inproc.ts` 进程内镜像（通过 `__setAgyProcessSpawnerForTest`，并在 `adapter-stream.test.ts` 保留 1 条真实子进程冒烟测试），`lint-ratchets.test.ts` 改为进程内直调门禁脚本（补齐 `.d.mts` 声明并在 `check-hygiene.mjs` 增加正则预过滤），`agy-db-extract.test.ts` 合并为单子进程，精简并并行化 `mcp-bridge` 等慢异步测试（改用 `waitUntil`），删除 4 个低价值源码正则测试（将 `translateOr` 与英文 ASCII 校验迁入 `client-i18n.test.ts`），并在 `.spec/testing.md` 写入速度与价值红线。
+
 ## 0.6.207+deneb.dsh04.1 (2026-12-30, local build)
 
 - Sync upstream v0.6.207 (opt-out `nativeUpdateSteps` toggle to prefer DSH Timeline, #468). Retain local MCP tool gating, dynamic refresh, reconnect recovery, and batched `svc.getAll()` lookup in `/tools`.
